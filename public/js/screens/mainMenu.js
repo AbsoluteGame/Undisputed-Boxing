@@ -15,8 +15,8 @@ function render(root) {
   root.innerHTML = `
     <div class="menu">
       <button class="profile-chip" id="profileBtn">
-        <div><b>${profile.name}</b><small>Level ${profile.level}</small></div>
-        <span class="coins">${profile.coins} coins</span>
+        <span class="lvl">${profile.level}</span>
+        <span class="who"><b>${profile.name}</b><small>${profile.coins} coins</small></span>
       </button>
       <h1 class="menu-title">Undisputed<span>Boxing</span></h1>
       <nav class="menu-list">

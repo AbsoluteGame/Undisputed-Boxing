@@ -1,15 +1,31 @@
 :root {
-  --canvas: #12161d;
-  --panel: #1c222c;
-  --rope: #c8312b;
-  --gold: #d9a441;
-  --chalk: #eef0ec;
-  --muted: #8b94a3;
+  --canvas: #0e1117;
+  --panel: #1a202a;
+  --rope: #d6372f;
+  --gold: #e0ad45;
+  --chalk: #f1f2ee;
+  --muted: #8e97a6;
+  --display: "sans-serif-condensed", "Arial Narrow", "Roboto Condensed", Impact, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; height: 100%; background: var(--canvas); color: var(--chalk);
-  font-family: "Arial Narrow", "Roboto Condensed", Arial, sans-serif; overflow: hidden;
-  user-select: none; touch-action: none; }
+html, body { margin: 0; height: 100%; color: var(--chalk);
+  font-family: var(--display); overflow: hidden; user-select: none; touch-action: none; }
+
+/* Ring atmosphere: spotlight from above, dark canvas, three ropes along the bottom */
+body {
+  background:
+    radial-gradient(ellipse 70% 60% at 50% -12%, rgba(255, 228, 160, .30), transparent 70%),
+    linear-gradient(180deg, #0b0e13 0%, var(--canvas) 55%, #1b1417 100%);
+}
+body::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 34%; z-index: -1; pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent, rgba(214,55,47,.9) 10%, rgba(214,55,47,.9) 90%, transparent) 0 16% / 100% 5px no-repeat,
+    linear-gradient(90deg, transparent, rgba(241,242,238,.75) 10%, rgba(241,242,238,.75) 90%, transparent) 0 52% / 100% 5px no-repeat,
+    linear-gradient(90deg, transparent, rgba(214,55,47,.9) 10%, rgba(214,55,47,.9) 90%, transparent) 0 88% / 100% 5px no-repeat,
+    linear-gradient(180deg, transparent, rgba(0,0,0,.6));
+}
+
 #app { position: fixed; inset: 0; opacity: 1; transition: opacity .25s ease;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 #app.fade-out { opacity: 0; }
