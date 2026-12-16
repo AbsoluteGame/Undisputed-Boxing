@@ -1,0 +1,54 @@
+import { settings } from './settings.js';
+
+let ctx;
+function ac() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+const vol = () => settings.volume / 100;
+
+function tone(freq, dur, type, gain, endFreq) {
+  const v = vol();
+  if (!v) return;
+  const c = ac(), t = c.currentTime;
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, t + dur);
+  g.gain.setValueAtTime(gain * v, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(c.destination);
+  o.start(t);
+  o.stop(t + dur);
+}
+
+function noise(dur, gain, freq) {
+  const v = vol();
+  if (!v) return;
+  const c = ac(), t = c.currentTime;
+  const buf = c.createBuffer(1, Math.floor(c.sampleRate * dur), c.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const s = c.createBufferSource();
+  s.buffer = buf;
+  const f = c.createBiquadFilter();
+  f.type = 'bandpass';
+  f.frequency.value = freq;
+  const g = c.createGain();
+  g.gain.setValueAtTime(gain * v, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f).connect(g).connect(c.destination);
+  s.start(t);
+}
+
+export const sfx = {
+  unlock() { try { ac(); } catch { /* audio unavailable */ } },
+  click() { tone(560, 0.05, 'square', 0.08); },
+  whoosh() { noise(0.14, 0.3, 1800); },
+  hit(power = 1) { tone(140, 0.16, 'sine', 0.8 * Math.min(power, 1.5), 50); noise(0.1, 0.5 * Math.min(power, 1.5), 700); },
+  block() { tone(220, 0.06, 'square', 0.22); noise(0.05, 0.2, 3000); },
+  bell() { tone(880, 1.2, 'sine', 0.3); tone(1320, 0.9, 'sine', 0.15); },
+  beep(high) { tone(high ? 880 : 520, 0.15, 'square', 0.15); },
+  ko() { tone(120, 0.7, 'sawtooth', 0.4, 40); }
+};

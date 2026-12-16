@@ -1,14 +1,15 @@
 import { go, toast } from '../core/stateMachine.js';
 import { profile } from '../data/profile.js';
 import { openProfile } from './profilePanel.js';
+import { icon } from '../ui/icons.js';
 
 const OPTIONS = [
-  ['Solo Play', 'soloSetup'],
-  ['Multiplayer', null],
-  ['Training', 'training'],
-  ['Character', 'character'],
-  ['Settings', 'settings'],
-  ['Leave', 'leave']
+  ['Solo Play', 'soloSetup', 'solo'],
+  ['Multiplayer', null, 'multi'],
+  ['Training', 'training', 'training'],
+  ['Character', 'character', 'character'],
+  ['Settings', 'settings', 'settings'],
+  ['Leave', 'leave', 'leave']
 ];
 
 function render(root) {
@@ -20,8 +21,8 @@ function render(root) {
       </button>
       <h1 class="menu-title">Undisputed<span>Boxing</span></h1>
       <nav class="menu-list">
-        ${OPTIONS.map(([label, target]) =>
-          `<button data-go="${target}" class="${target ? '' : 'locked'}">${label}${target ? '' : ' (locked)'}</button>`).join('')}
+        ${OPTIONS.map(([label, target, ic]) =>
+          `<button data-go="${target}" class="${target ? '' : 'locked'}">${icon(ic)}${label}${target ? '' : ' (locked)'}</button>`).join('')}
       </nav>
     </div>`;
   root.querySelector('#profileBtn').onclick = () => openProfile(() => render(root));

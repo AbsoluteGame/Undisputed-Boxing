@@ -1,18 +1,18 @@
-import { shell, portrait } from '../../ui/common.js';
+import { shell } from '../../ui/common.js';
+import { mountPreview } from '../../ui/preview3d.js';
 import { profile, saveProfile } from '../../data/profile.js';
 import { GUARD_PRESETS, clonePose } from '../../data/guardStyles.js';
 
 const AXES = [['x', 'Inward'], ['y', 'Drop'], ['z', 'Forward']];
+let preview;
 
 export const styleScreen = {
   enter(root) {
     const body = shell(root, 'Change Style', 'character');
-    body.innerHTML = `<div class='cols'><div class='prev' id='prev'></div><div class='ctrl'><div class='seg' id='presets'></div><div id='sliders'></div></div></div>`;
-    const prev = body.querySelector('#prev');
+    body.innerHTML = `<div class='cols'><div class='prev threed' id='prev'></div><div class='ctrl'><div class='seg' id='presets'></div><div id='sliders'></div></div></div>`;
     const presets = body.querySelector('#presets');
     const sliders = body.querySelector('#sliders');
-
-    const drawPreview = () => { prev.innerHTML = portrait(profile.skin, profile.guard, 200); };
+    preview = mountPreview(body.querySelector('#prev'), true);
 
     function drawSliders() {
       sliders.innerHTML = '';
@@ -26,7 +26,7 @@ export const styleScreen = {
           r.innerHTML = `<span>${name}</span>`;
           const inp = document.createElement('input');
           inp.type = 'range'; inp.min = 0; inp.max = 100; inp.value = profile.guard[hand][axis];
-          inp.oninput = () => { profile.guard[hand][axis] = +inp.value; drawPreview(); };
+          inp.oninput = () => { profile.guard[hand][axis] = +inp.value; };
           inp.onchange = saveProfile;
           r.appendChild(inp);
           sliders.appendChild(r);
@@ -37,11 +37,10 @@ export const styleScreen = {
     Object.values(GUARD_PRESETS).forEach(p => {
       const b = document.createElement('button');
       b.textContent = p.label;
-      b.onclick = () => { profile.guard = clonePose(p.pose); saveProfile(); drawPreview(); drawSliders(); };
+      b.onclick = () => { profile.guard = clonePose(p.pose); saveProfile(); drawSliders(); };
       presets.appendChild(b);
     });
-
-    drawPreview();
     drawSliders();
-  }
+  },
+  exit() { if (preview) preview.destroy(); preview = null; }
 };
