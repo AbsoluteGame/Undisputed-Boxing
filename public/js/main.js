@@ -9,12 +9,30 @@ import { settingsScreen } from './screens/settingsScreen.js';
 import { character } from './screens/character/hub.js';
 import { accessoriesScreen } from './screens/character/accessories.js';
 
+// Any script error shows in a red box at the top of the screen, so problems can be reported exactly
+const showErr = msg => {
+  let b = document.getElementById('err');
+  if (!b) {
+    b = document.createElement('pre');
+    b.id = 'err';
+    b.style.cssText = 'position:fixed;left:0;top:0;right:0;max-height:40vh;overflow:auto;margin:0;padding:6px;background:rgba(120,0,0,.9);color:#fff;font:11px monospace;z-index:99;pointer-events:none;white-space:pre-wrap';
+    document.body.appendChild(b);
+  }
+  b.textContent += msg + '\n';
+};
+window.__err = showErr;
+addEventListener('error', e => showErr(e.message + ' @' + String(e.filename || '').split('/').pop() + ':' + e.lineno));
+addEventListener('unhandledrejection', e => showErr('Promise: ' + ((e.reason && e.reason.message) || e.reason)));
+
 // Screens that use Three.js load on demand, so the menus still work if the 3D library fails to load
 const lazy = (path, name) => {
   let mod;
   return {
-    async enter(root, params) { mod = (await import(path))[name]; mod.enter(root, params); },
-    exit() { mod && mod.exit && mod.exit(); }
+    async enter(root, params) {
+      try { mod = (await import(path))[name]; } catch (e) { showErr('Could not load ' + path + ': ' + e.message); return; }
+      mod.enter(root, params);
+    },
+    exit() { if (mod && mod.exit) mod.exit(); }
   };
 };
 

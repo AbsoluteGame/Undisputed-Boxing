@@ -36,22 +36,61 @@ export const match = {
 
     world = createWorld(root.querySelector('.stage'));
     const cam = world.camera;
+    cam.fov = 36;
+    cam.updateProjectionMatrix();
+    cam.position.set(0, 1.6, 4.6);
+
     const lv = Math.min(profile.level, 20);
     const base = 45 + lv * 2;
     const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, stats: { power: base, speed: base, defense: base, stamina: base } });
     const foe = new Fighter({ skin: bd.skin, guard: bd.guard, stats: bd.stats, trunks: 0x2a6fd6, glove: 0x2a6fd6 });
     // Side view: you on the left facing right, the opponent on the right facing left
-    player.dir = 1; player.root.rotation.y = Math.PI / 2; player.root.position.set(-1.6, 0, 0);
-    foe.dir = -1; foe.root.rotation.y = -Math.PI / 2; foe.root.position.set(1.6, 0, 0);
+    player.dir = 1; player.root.rotation.y = Math.PI / 2; player.root.position.set(-1.4, 0, 0);
+    foe.dir = -1; foe.root.rotation.y = -Math.PI / 2; foe.root.position.set(1.4, 0, 0);
     world.scene.add(player.root, foe.root);
     const bot = new Bot(foe, player);
     controls = mountControls(el);
 
-    let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, koTimer = 0;
+    let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, koTimer = 0, failed = false;
     let koWinner = null, koLoser = null;
     const frames = [];
     let rf = [], rIdx = 0, rT = 0, angle = 0;
-    const camTarget = new THREE.Vector3(0, 1.75, 6.4), headV = new THREE.Vector3(), look = new THREE.Vector3(0, 1.3, 0);
+    const camTarget = new THREE.Vector3(0, 1.6, 4.6), headV = new THREE.Vector3(), look = new THREE.Vector3(0, 1.2, 0), _v = new THREE.Vector3(), hitV = new THREE.Vector3();
+
+    // Impact sparks
+    const sparks = [];
+    for (let i = 0; i < 28; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
+      m.visible = false;
+      m.userData = { v: new THREE.Vector3(), life: 0 };
+      world.scene.add(m);
+      sparks.push(m);
+    }
+    const burst = (pos, color, n) => {
+      let k = 0;
+      for (const s of sparks) {
+        if (s.userData.life <= 0 && k < n) {
+          s.position.copy(pos);
+          s.userData.v.set((Math.random() - 0.5) * 3, Math.random() * 2.5 + 0.5, (Math.random() - 0.5) * 3);
+          s.userData.life = 0.5;
+          s.material.color.set(color);
+          s.visible = true;
+          k++;
+        }
+      }
+    };
+    const stepSparks = dt => {
+      for (const s of sparks) {
+        const u = s.userData;
+        if (u.life > 0) {
+          u.life -= dt;
+          u.v.y -= 9 * dt;
+          s.position.addScaledVector(u.v, dt);
+          s.material.opacity = Math.max(0, u.life / 0.5);
+          if (u.life <= 0) s.visible = false;
+        }
+      }
+    };
 
     const banner = text => {
       const b = $('banner');
@@ -89,35 +128,45 @@ export const match = {
     controls.onDash = dir => {
       if (state !== 'fight' || player.down || player.dashCd > 0 || player.stamina < 10) return;
       player.stamina -= 10;
-      player.dashT = 0.18;
-      player.dashV = dir === 'forward' ? 7 : -7;
+      player.vx += (dir === 'forward' ? 7 : -7);
       player.dashCd = 0.8;
     };
 
-    const move = (f, other, vx, dt) => {
-      let x = clamp(f.root.position.x + vx * dt, -3.6, 3.6);
-      x = f === player ? Math.min(x, other.root.position.x - 0.75) : Math.max(x, other.root.position.x + 0.75);
-      f.root.position.x = x;
+    const constrain = () => {
+      [player, foe].forEach(f => { f.root.position.x = clamp(f.root.position.x, -3.2, 3.2); });
+      const gap = foe.root.position.x - player.root.position.x;
+      if (gap < 0.75) {
+        const push = (0.75 - gap) / 2;
+        player.root.position.x -= push;
+        foe.root.position.x += push;
+        if (player.vx > 0) player.vx = 0;
+        if (foe.vx < 0) foe.vx = 0;
+      }
     };
 
     function onHit(att, def, p, c) {
       const r = applyHit(att, def, p, c);
       const side = def === player ? 'L' : 'R';
       popup(side, r.kind, r.dmg);
+      def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
       if (r.kind === 'block' || r.kind === 'partial') {
         sfx.block();
+        burst(hitV, 0x5ac8fa, 4);
       } else {
         sfx.hit(r.dmg / 8);
+        burst(hitV, r.kind === 'critical' ? 0xff5a2a : 0xffffff, r.kind === 'critical' ? 14 : 7);
         shake = def === player ? 1.4 : 0.9;
-        hitStop = r.kind === 'critical' ? 0.07 : 0.03;
+        hitStop = r.kind === 'critical' ? 0.08 : 0.04;
       }
-      if (r.ko) startKO(att, def);
+      if (r.ko) startKO(att, def, r.dmg);
     }
 
-    function startKO(att, def) {
+    function startKO(att, def, dmg) {
       state = 'ko';
       koWinner = att; koLoser = def;
-      def.down = true; def.hp = 0;
+      def.hp = 0;
+      def.startFall(clamp(dmg / 10, 0.6, 2));
+      def.vx += att.dir * 3;
       att.blocking = false;
       hitStop = 0.35;
       koTimer = 1.0;
@@ -214,13 +263,10 @@ export const match = {
 
     function step(dt) {
       const fighting = state === 'fight';
-      let pv = 0;
+      let want = 0;
       if (fighting && !player.down) {
-        if (player.dashT > 0) { pv = player.dashV; player.dashT -= dt; }
-        else {
-          const slow = player.punch || player.stagger > 0.15 ? 0.5 : 1;
-          pv = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 1.8 * (0.8 + player.stats.speed / 250) * slow;
-        }
+        const slow = player.punch || player.stagger > 0.15 ? 0.5 : 1;
+        want = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 2.2 * (0.8 + player.stats.speed / 250) * slow;
         player.crouchT = controls.dir === 'down' ? 1 : 0;
         player.leanT = controls.lean;
         player.blocking = controls.block && !player.punch;
@@ -230,10 +276,11 @@ export const match = {
       if (fighting) bot.update(dt, tryPunch);
       else bot.vx = 0;
 
-      move(player, foe, pv, dt);
-      move(foe, player, bot.vx, dt);
-      player.update(dt, pv);
-      foe.update(dt, bot.vx * foe.dir);
+      player.desiredV = want;
+      foe.desiredV = bot.vx;
+      player.update(dt);
+      foe.update(dt);
+      constrain();
       player.root.updateMatrixWorld(true);
       foe.root.updateMatrixWorld(true);
       player.trackGloves(dt);
@@ -247,7 +294,7 @@ export const match = {
         const lp = att.lastPunch;
         if (lp) {
           att.lastPunch = null;
-          if (state === 'fight' && !lp.hit && lp.minDist < 0.65) {
+          if (state === 'fight' && !lp.hit && lp.minDist < 0.7) {
             if (Math.abs(def.lean) > 0.4 || def.crouch > 0.4) popup(def === player ? 'L' : 'R', 'dodge');
             else if (att === player) popup('L', 'miss');
           }
@@ -278,29 +325,33 @@ export const match = {
         if (frames.length > 240) frames.shift();
       }
 
-      // Audience camera, panning with the fighters
+      // Audience camera, panning and pulling back with the fighters
       const px = player.root.position.x, fx = foe.root.position.x;
       const mid = (px + fx) / 2, span = Math.abs(fx - px);
-      camTarget.set(mid * 0.8, 1.75, 6.4 + Math.max(0, span - 2.5) * 0.5);
+      camTarget.set(mid * 0.8, 1.6, 4.4 + Math.max(0, span - 2.2) * 0.55);
       cam.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
       if (shake > 0) {
         cam.position.x += (Math.random() - 0.5) * shake * 0.1;
         cam.position.y += (Math.random() - 0.5) * shake * 0.1;
         shake = Math.max(0, shake - dt * 4);
       }
-      look.lerp(_v.set(mid * 0.9, 1.3, 0), 1 - Math.exp(-6 * dt));
+      look.lerp(_v.set(mid * 0.9, 1.2, 0), 1 - Math.exp(-6 * dt));
       cam.lookAt(look);
     }
-    const _v = new THREE.Vector3();
 
     let last = performance.now();
     const tick = now => {
       raf = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
       last = now;
-      if (state === 'replay') stepReplay(dt);
-      else if (hitStop > 0) hitStop -= dt;
-      else if (state !== 'title') step(dt);
+      try {
+        stepSparks(dt);
+        if (state === 'replay') stepReplay(dt);
+        else if (hitStop > 0) hitStop -= dt;
+        else if (state !== 'title') step(dt);
+      } catch (err) {
+        if (!failed) { failed = true; (window.__err || console.error)('match: ' + (err && err.stack ? err.stack : err)); }
+      }
       world.renderer.render(world.scene, cam);
     };
     raf = requestAnimationFrame(tick);
