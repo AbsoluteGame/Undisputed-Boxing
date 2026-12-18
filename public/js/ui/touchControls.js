@@ -37,7 +37,7 @@ function makePad(cls, names, inner, centerText, change) {
 }
 
 export function mountControls(parent) {
-  const input = { dir: null, lean: 0, block: false, onPunch() {}, onDash() {} };
+  const input = { dir: null, lean: 0, block: false, onPunch() {}, onDash() {}, onPush() {} };
   const DIR = { right: 'forward', left: 'back', top: 'up', bottom: 'down' };
   const PUNCH = { top: 'hookRight', right: 'jabRight', bottom: 'hookLeft', left: 'jabLeft' };
   const last = {};
@@ -67,7 +67,17 @@ export function mountControls(parent) {
   };
   const leanL = leanBtn('l', 'LEAN<br>LEFT', 1);
   const leanR = leanBtn('r', 'LEAN<br>RIGHT', -1);
-  [leftPad, rightPad, leanL, leanR].forEach(el => parent.appendChild(el));
+
+  // Push button, next to the left lean: shoves the opponent back to make space
+  const pushBtn = document.createElement('div');
+  pushBtn.className = 'push';
+  pushBtn.textContent = 'PUSH';
+  pushBtn.onpointerdown = e => { pushBtn.classList.add('on'); input.onPush(); e.preventDefault(); };
+  pushBtn.onpointerup = () => pushBtn.classList.remove('on');
+  pushBtn.onpointercancel = () => pushBtn.classList.remove('on');
+
+  const els = [leftPad, rightPad, leanL, leanR, pushBtn];
+  els.forEach(el => parent.appendChild(el));
 
   // Keyboard (PC), using the keybinds from Settings
   const byCode = {};
@@ -84,6 +94,7 @@ export function mountControls(parent) {
     if (e.repeat) return;
     held.add(a);
     if (a.startsWith('jab') || a.startsWith('hook')) input.onPunch(a);
+    if (a === 'push') input.onPush();
     if (a === 'leanLeft') input.lean = 1;
     if (a === 'leanRight') input.lean = -1;
     if (a === 'forward' || a === 'back') {
@@ -106,7 +117,7 @@ export function mountControls(parent) {
   input.destroy = () => {
     removeEventListener('keydown', onKeyDown);
     removeEventListener('keyup', onKeyUp);
-    [leftPad, rightPad, leanL, leanR].forEach(el => el.remove());
+    els.forEach(el => el.remove());
   };
   return input;
 }

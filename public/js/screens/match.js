@@ -10,13 +10,19 @@ import { mountControls } from '../ui/touchControls.js';
 import { sfx } from '../core/audio.js';
 
 const BONUS = { easy: 0, medium: 20, hard: 50, pro: 100 };
-const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss' };
-const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss' };
+const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss', push: 'Pushed back' };
+const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss', push: 'block' };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mix = (a, b, t) => a + (b - a) * t;
 const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 
-let raf, world, controls, timers = [];
+// Particle looks: spread/up = random velocity, dx/dy/dz = bias, life in seconds
+const SPARK = { spread: 3, up: 2.5, dx: 0, dy: 0.5, dz: 0, life: 0.5, size: 0.03, color: 0xffffff, blood: false };
+const SWEAT = { spread: 2.5, up: 1.5, dx: 0, dy: 0.3, dz: 0, life: 0.9, size: 0.018, color: 0xa8d8ff, blood: false };
+const SPIT = { spread: 1, up: 0.6, dx: 2.5, dy: 0.2, dz: 0, life: 0.9, size: 0.024, color: 0xf4f1d8, blood: false };
+const BLOOD = { spread: 2.5, up: 2, dx: 1.5, dy: 0.3, dz: 0, life: 1.1, size: 0.022, color: 0xb00d0d, blood: true };
+
+let raf, world, controls, timers = [], keyHandler = null;
 
 export const match = {
   enter(root, params = {}) {
@@ -27,10 +33,13 @@ export const match = {
       <div class='hud'>
         <div class='hbar'><span class='nm'>${profile.name}</span><div class='bar'><i id='hpL'></i></div><div class='bar st'><i id='stL'></i></div></div>
         <div class='timer' id='timer'></div>
-        <div class='hbar right'><span class='nm'>${bd.name}</span><div class='bar'><i id='hpR'></i></div></div>
+        <div class='hbar right'><span class='nm'>${bd.name}</span><div class='bar'><i id='hpR'></i></div><div class='bar st right'><i id='stR'></i></div></div>
       </div>
       <div class='feed left' id='feedL'></div><div class='feed right' id='feedR'></div>
       <div class='banner' id='banner'></div><div class='vig'></div><div class='bars'></div><div class='flash' id='flash'></div>
+      <div class='xr' id='xr' hidden><div class='xt'>X-RAY</div><div class='xb'><i id='xrBar'></i></div><div class='xs' id='xrTxt'></div></div>
+      <div class='wakeui' id='wakeui' hidden><div class='wk-t' id='wkT'></div><div class='wk-b'><i id='wkBar'></i></div><div class='wk-n' id='wkN'></div></div>
+      <button class='wake' id='wake' hidden>WAKE UP!</button>
       <div class='replay' id='replay' hidden><span id='rlabel'></span><button class='btn' id='rskip'>Skip</button></div></div>`;
     const el = root.querySelector('.match');
     const $ = id => root.querySelector('#' + id);
@@ -38,7 +47,8 @@ export const match = {
 
     world = createWorld(root.querySelector('.stage'));
     const cam = world.camera;
-    cam.fov = 36;
+    const baseFov = 36;
+    cam.fov = baseFov;
     cam.updateProjectionMatrix();
     cam.position.set(0, 1.6, 4.6);
 
@@ -54,43 +64,66 @@ export const match = {
     controls = mountControls(el);
 
     let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, failed = false;
-    let koWinner = null, koLoser = null, koReal = 0, timeScale = 1, thudded = false;
+    let lastCut = -99, daze = 0, fovKick = 0, pushCd = 0, decalN = 0;
+    let koWinner = null, koLoser = null, koReal = 0, timeScale = 1, thudded = false, koTitle = 'KNOCKED OUT!';
+    let cutd = null, cutScale = 0.12, downInfo = null, getupT = 0, getupF = null;
     const frames = [];
     let rf = [], rIdx = 0, rT = 0, angle = 0;
-    const camTarget = new THREE.Vector3(0, 1.6, 4.6), headV = new THREE.Vector3(), look = new THREE.Vector3(0, 1.2, 0), _v = new THREE.Vector3(), hitV = new THREE.Vector3(), pelV = new THREE.Vector3();
+    const V3 = THREE.Vector3;
+    const camTarget = new V3(0, 1.6, 4.6), headV = new V3(), look = new V3(0, 1.2, 0), _v = new V3(), hitV = new V3(), pelV = new V3();
 
-    // Impact sparks
-    const sparks = [];
-    for (let i = 0; i < 28; i++) {
-      const m = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
+    // ---- Effects: sparks, sweat, spit, blood and blood stains on the canvas ----
+    const fx = [];
+    for (let i = 0; i < 90; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
       m.visible = false;
-      m.userData = { v: new THREE.Vector3(), life: 0 };
+      m.userData = { v: new V3(), life: 0, max: 1, blood: false };
       world.scene.add(m);
-      sparks.push(m);
+      fx.push(m);
     }
-    const burst = (pos, color, n) => {
+    const decals = [];
+    for (let i = 0; i < 30; i++) {
+      const d = new THREE.Mesh(new THREE.CircleGeometry(1, 10), new THREE.MeshBasicMaterial({ color: 0x6a0a0a, transparent: true, opacity: 0.85, depthWrite: false }));
+      d.rotation.x = -Math.PI / 2;
+      d.position.y = 0.012;
+      d.visible = false;
+      world.scene.add(d);
+      decals.push(d);
+    }
+    const emit = (pos, n, o) => {
       let k = 0;
-      for (const s of sparks) {
-        if (s.userData.life <= 0 && k < n) {
-          s.position.copy(pos);
-          s.userData.v.set((Math.random() - 0.5) * 3, Math.random() * 2.5 + 0.5, (Math.random() - 0.5) * 3);
-          s.userData.life = 0.5;
-          s.material.color.set(color);
-          s.visible = true;
-          k++;
-        }
+      for (const s of fx) {
+        if (k >= n) break;
+        const u = s.userData;
+        if (u.life > 0) continue;
+        s.position.copy(pos);
+        u.v.set((Math.random() - 0.5) * o.spread + o.dx, Math.random() * o.up + o.dy, (Math.random() - 0.5) * o.spread + o.dz);
+        u.life = u.max = o.life * (0.7 + Math.random() * 0.6);
+        u.blood = o.blood;
+        s.scale.setScalar(o.size * (0.7 + Math.random() * 0.6));
+        s.material.color.set(o.color);
+        s.material.opacity = 1;
+        s.visible = true;
+        k++;
       }
     };
-    const stepSparks = dt => {
-      for (const s of sparks) {
+    const stepFx = dt => {
+      if (dt <= 0) return;
+      for (const s of fx) {
         const u = s.userData;
-        if (u.life > 0) {
-          u.life -= dt;
-          u.v.y -= 9 * dt;
-          s.position.addScaledVector(u.v, dt);
-          s.material.opacity = Math.max(0, u.life / 0.5);
-          if (u.life <= 0) s.visible = false;
+        if (u.life <= 0) continue;
+        u.life -= dt;
+        u.v.y -= 9 * dt;
+        s.position.addScaledVector(u.v, dt);
+        s.material.opacity = clamp((u.life / u.max) * 1.5, 0, 1);
+        if (u.blood && s.position.y < 0.02) {
+          const d = decals[decalN++ % decals.length];
+          d.position.set(s.position.x, 0.012, s.position.z);
+          d.scale.setScalar(0.04 + Math.random() * 0.1);
+          d.visible = true;
+          u.life = 0;
         }
+        if (u.life <= 0 || s.position.y < -0.2) { u.life = 0; s.visible = false; }
       }
     };
 
@@ -139,6 +172,27 @@ export const match = {
       player.vx += (dir === 'forward' ? 7 : -7);
       player.dashCd = 0.8;
     };
+    // Push the opponent away to make space
+    controls.onPush = () => {
+      if (state !== 'fight' || player.down || player.stamina < 6 || pushCd > 0) return;
+      if (foe.root.position.x - player.root.position.x > 1.4) return;
+      pushCd = 1.2;
+      player.stamina -= 6;
+      foe.hurt(5);
+      foe.vx += 3.2;
+      foe.stagger = Math.max(foe.stagger, 0.4);
+      player.vx -= 1.2;
+      popup('R', 'push');
+      sfx.block();
+    };
+
+    // Wake-up button mashing
+    const wakeTap = () => {
+      if (state === 'down' && downInfo && downInfo.f === player) downInfo.bar = Math.min(1, downInfo.bar + 1 / downInfo.N);
+    };
+    $('wake').onpointerdown = e => { wakeTap(); e.preventDefault(); };
+    keyHandler = e => { if (!e.repeat) wakeTap(); };
+    addEventListener('keydown', keyHandler);
 
     const constrain = () => {
       [player, foe].forEach(f => { f.root.position.x = clamp(f.root.position.x, -3.2, 3.2); });
@@ -152,46 +206,173 @@ export const match = {
       }
     };
 
-    function onHit(att, def, p, c) {
-      const r = applyHit(att, def, p, c);
-      const side = def === player ? 'L' : 'R';
-      popup(side, r.kind, r.dmg);
-      def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
-      if (r.kind === 'block' || r.kind === 'partial') {
-        sfx.block();
-        burst(hitV, 0x5ac8fa, 4);
-      } else {
-        sfx.hit(r.dmg / 8);
-        burst(hitV, r.kind === 'critical' ? 0xff5a2a : 0xffffff, r.kind === 'critical' ? 14 : 7);
-        shake = def === player ? 1.4 : 0.9;
-        hitStop = r.kind === 'critical' ? 0.08 : 0.04;
-      }
-      if (r.ko) startKO(att, def, r.dmg);
+    function startDaze() {
+      daze = 4;
+      el.classList.add('dazed');
+      player.stamina = Math.min(player.stamina, 22);
+      sfx.ring();
     }
 
-    // ---- Knockout sequence: freeze, slow-motion collapse with an orbiting camera, two replays, title ----
-    function startKO(att, def, dmg) {
+    // ---- A landed punch ----
+    function onHit(att, def, p, c) {
+      const r = applyHit(att, def, p, c);
+      popup(def === player ? 'L' : 'R', r.kind, r.dmg);
+      def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
+      const a = att.dir;
+      if (r.kind === 'block' || r.kind === 'partial') {
+        sfx.block();
+        emit(hitV, 4, { ...SPARK, color: 0x5ac8fa });
+        return;
+      }
+      sfx.hit(r.dmg / 8);
+      emit(hitV, r.kind === 'critical' ? 14 : 7, { ...SPARK, color: r.kind === 'critical' ? 0xff5a2a : 0xffffff });
+      if (c.region === 'head') {
+        emit(hitV, 6, { ...SWEAT, dx: a * 1.5 });
+        if (r.kind === 'critical' || r.down || r.ko) emit(hitV, 4, { ...SPIT, dx: a * 2.5 });
+        if (r.kind === 'critical' || def.headDmg > (def.cutN + 1) * 12) { def.addCut(); emit(hitV, 8, { ...BLOOD, dx: a * 1.5 }); }
+      }
+      shake = def === player ? 1.4 : 0.9;
+      hitStop = r.kind === 'critical' ? 0.08 : 0.04;
+      fovKick = r.kind === 'critical' ? 3 : 1.2;
+      if (r.ko || r.down) def.startFall(clamp(r.power / 10, 0.6, 2));
+      const big = r.ko || r.down || (r.kind === 'critical' && c.region === 'head' && simT - lastCut > 10);
+      if (big) startCut(att, def, r);
+    }
+
+    // ---- Hit cutscene: slow replay of the glove going in, then slow motion with an X-ray of the head ----
+    function startCut(att, def, r) {
+      state = 'cutA';
+      impactT = simT;
+      lastCut = simT;
+      hitStop = 0;
+      cutd = { att, def, r, rT: 0, idx: 0, end: simT, b: 0, cons: clamp(100 - r.dmg * 3.2, 8, 90) };
+      cutd.frames = frames.filter(f => f.t >= simT - 0.3);
+      if (cutd.frames.length) cutd.rT = cutd.frames[0].t;
+      el.classList.add('cine');
+      $('replay').hidden = false;
+      $('rlabel').textContent = 'SLOW MOTION';
+      $('rskip').onclick = skipCut;
+    }
+
+    function stepCutA(dt) {
+      const fr = cutd.frames;
+      if (!fr.length) { beginCutB(); return; }
+      cutd.rT += dt * 0.15;
+      while (cutd.idx + 1 < fr.length && fr[cutd.idx + 1].t <= cutd.rT) cutd.idx++;
+      const f0 = fr[cutd.idx];
+      player.restore(f0.s[0]);
+      foe.restore(f0.s[1]);
+      player.root.updateMatrixWorld(true);
+      foe.root.updateMatrixWorld(true);
+      cutd.def.pointWorld('head', headV);
+      camTarget.set(headV.x - cutd.att.dir * 0.5, headV.y + 0.05, 1.35);
+      cam.position.lerp(camTarget, 1 - Math.exp(-7 * dt));
+      look.lerp(headV, 1 - Math.exp(-9 * dt));
+      cam.fov = mix(cam.fov, 24, 0.08);
+      cam.updateProjectionMatrix();
+      cam.lookAt(look);
+      if (cutd.rT >= cutd.end) beginCutB();
+    }
+
+    function beginCutB() {
+      state = 'cutB';
+      cutd.b = 0;
+      cutScale = 0.12;
+      [player, foe].forEach(f => { f.root.updateMatrixWorld(true); f.render(); });
+      cutd.def.setXray(true);
+      el.classList.add('xray');
+      $('xr').hidden = false;
+      $('xrTxt').textContent = 'CONSCIOUSNESS 100%';
+      $('xrBar').style.width = '100%';
+      cutd.def.pointWorld('head', hitV);
+      const a = cutd.att.dir;
+      emit(hitV, 10, { ...SPIT, dx: a * 3 });
+      emit(hitV, 14, { ...SWEAT, dx: a * 2 });
+      if (cutd.def.cutN > 0) emit(hitV, 10, { ...BLOOD, dx: a * 2 });
+      flash();
+      sfx.crunch();
+      shake = 2;
+    }
+
+    function skipCut() {
+      if (!cutd) return;
+      [player, foe].forEach(f => { f.root.updateMatrixWorld(true); f.render(); });
+      endCut();
+    }
+
+    function endCut() {
+      const { att, def, r } = cutd;
+      def.setXray(false);
+      el.classList.remove('xray');
+      $('xr').hidden = true;
+      cutd = null;
+      cam.fov = baseFov;
+      cam.updateProjectionMatrix();
+      if (r.ko) beginKO(att, def, r.tko);
+      else if (r.down) beginDown(att, def, r);
+      else {
+        state = 'fight';
+        el.classList.remove('cine');
+        $('replay').hidden = true;
+        if (def === player) startDaze();
+      }
+    }
+
+    // ---- Knockdown: mash WAKE UP before the count runs out. Harder hits make it a closer call. ----
+    function beginDown(att, def, r) {
+      const d = clamp(r.power / 22, 0.35, 1.5);
+      downInfo = { f: def, att, d, N: Math.round(14 + 22 * d), T: 8 - 2.5 * d, time: 0, bar: 0, rate: 3 + 4 * (bd.stats.stamina / 100) };
+      state = 'down';
+      el.classList.remove('cine');
+      $('replay').hidden = true;
+      $('wakeui').hidden = false;
+      $('wkT').textContent = (def === player ? profile.name : bd.name) + ' is down!';
+      if (def === player) { el.classList.add('downed'); $('wake').hidden = false; }
+      sfx.bell();
+    }
+
+    function wakeSuccess() {
+      const f = downInfo.f;
+      f.getUp();
+      getupF = f;
+      getupT = 0;
+      state = 'getup';
+      downInfo = null;
+      $('wakeui').hidden = true;
+      $('wake').hidden = true;
+      el.classList.remove('downed');
+      banner('GET UP!');
+      sfx.beep(true);
+    }
+
+    function wakeFail() {
+      koWinner = downInfo.att; koLoser = downInfo.f;
+      koTitle = 'TECHNICAL KNOCKOUT';
+      downInfo = null;
+      $('wakeui').hidden = true;
+      $('wake').hidden = true;
+      el.classList.remove('downed');
+      el.classList.add('cine');
+      showTitle();
+    }
+
+    // ---- Knockout: slow-motion collapse with an orbiting camera, two replays, title ----
+    function beginKO(att, def, tko) {
       state = 'ko';
       koWinner = att; koLoser = def;
-      def.hp = 0;
-      def.startFall(clamp(dmg / 10, 0.6, 2));
-      att.blocking = false;
-      hitStop = 0.4;
-      koReal = 0; timeScale = 0.2; thudded = false;
-      impactT = simT;
-      shake = 2.2;
+      koTitle = tko ? 'TECHNICAL KNOCKOUT' : 'KNOCKED OUT!';
+      koReal = 0; timeScale = 0.3; thudded = false;
       el.classList.add('cine');
       $('replay').hidden = false;
       $('rlabel').textContent = 'SLOW MOTION';
       $('rskip').onclick = showTitle;
-      flash();
-      sfx.ko();
       sfx.drone();
     }
 
     function startReplay() {
       state = 'replay';
-      rf = frames.filter(f => f.t >= impactT - 0.3);
+      rf = frames.filter(f => f.t >= impactT - 0.2);
+      if (!rf.length) { showTitle(); return; }
       angle = 0; rIdx = 0; rT = rf[0].t;
       $('rlabel').textContent = 'REPLAY 1/2';
       cam.fov = 30;
@@ -200,7 +381,7 @@ export const match = {
     }
 
     function stepReplay(dt) {
-      rT += dt * 0.5;
+      rT += dt * 0.6;
       while (rIdx + 1 < rf.length && rf[rIdx + 1].t <= rT) rIdx++;
       const fr = rf[rIdx];
       player.restore(fr.s[0]);
@@ -232,7 +413,7 @@ export const match = {
       $('replay').hidden = true;
       const t = document.createElement('div');
       t.className = 'kotitle';
-      t.innerHTML = `<div>KNOCKED OUT!<small>${koWinner === player ? profile.name : bd.name} wins</small></div>`;
+      t.innerHTML = `<div>${koTitle}<small>${koWinner === player ? profile.name : bd.name} wins</small></div>`;
       el.appendChild(t);
       sfx.bell();
       timers.push(setTimeout(() => { t.remove(); showResult('ko', koWinner); }, 2600));
@@ -249,8 +430,8 @@ export const match = {
 
     function showResult(kind, winner) {
       state = 'over';
-      el.classList.remove('cine');
-      cam.fov = 36;
+      el.classList.remove('cine', 'dazed');
+      cam.fov = baseFov;
       cam.updateProjectionMatrix();
       const won = winner === player, draw = !winner;
       const koWin = won && kind === 'ko';
@@ -278,11 +459,14 @@ export const match = {
 
     function step(dt) {
       const fighting = state === 'fight';
-      const sdt = state === 'ko' ? dt * timeScale : dt;
+      const slow = state === 'ko' ? timeScale : state === 'cutB' ? cutScale : 1;
+      const sdt = dt * slow;
+      pushCd = Math.max(0, pushCd - dt);
+      const stam = 0.55 + 0.45 * player.stamina / 100;   // a tired fighter moves slower
       let want = 0;
       if (fighting && !player.down) {
-        const slow = player.punch || player.stagger > 0.15 ? 0.5 : 1;
-        want = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 2.2 * (0.8 + player.stats.speed / 250) * slow;
+        const sl = player.punch || player.stagger > 0.15 ? 0.5 : 1;
+        want = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 2.2 * (0.8 + player.stats.speed / 250) * sl * stam;
         player.crouchT = controls.dir === 'down' ? 1 : 0;
         player.leanT = controls.lean;
         player.blocking = controls.block && !player.punch;
@@ -294,6 +478,29 @@ export const match = {
 
       player.desiredV = want;
       foe.desiredV = bot.vx;
+
+      // Knockdown count: the attacker backs off, the downed fighter fights to get up
+      if (state === 'down' && downInfo) {
+        const di = downInfo;
+        di.time += dt;
+        if (di.f === foe) di.bar += di.rate * dt / di.N * (0.7 + Math.random() * 0.6);
+        di.bar = Math.max(0, di.bar - 0.15 * di.d * dt);
+        const away = Math.abs(di.att.root.position.x - di.f.root.position.x);
+        di.att.desiredV = away < 2.4 ? -di.att.dir * 1.6 : 0;
+        di.f.desiredV = 0;
+        $('wkBar').style.width = (di.bar * 100) + '%';
+        $('wkN').textContent = Math.max(0, Math.ceil(di.T - di.time));
+        if (di.bar >= 1) wakeSuccess();
+        else if (di.time >= di.T) wakeFail();
+      }
+      if (state === 'getup') {
+        getupT += dt;
+        if (getupT >= 1.5) {
+          state = 'fight';
+          if (getupF === player) startDaze();
+        }
+      }
+
       player.update(sdt);
       foe.update(sdt);
       constrain();
@@ -317,8 +524,14 @@ export const match = {
         }
       });
 
+      // Stamina comes back slowly; tired fighters recover less
       [player, foe].forEach(f => {
         if (!f.punch && !f.down) f.stamina = Math.min(100, f.stamina + (10 + f.stats.stamina * 0.12) * sdt);
+        if (f.cutN > 0 && Math.random() < sdt * 2.5 * f.cutN) {
+          f.pointWorld('head', hitV);
+          hitV.y -= 0.05;
+          emit(hitV, 1, { ...BLOOD, spread: 0.6, up: 0.2, dx: 0, life: 1.4 });
+        }
       });
 
       if (state === 'fight') {
@@ -327,27 +540,47 @@ export const match = {
       }
       if (state === 'ko') {
         koReal += dt;
-        timeScale = koReal < 2.4 ? 0.2 : Math.min(1, 0.2 + ((koReal - 2.4) / 0.7) * 0.8);
+        timeScale = koReal < 2.0 ? 0.3 : Math.min(1, 0.3 + ((koReal - 2.0) / 0.6) * 0.7);
         if (!thudded && koReal > 0.2 && koLoser.pelvisY() < 0.3) {
           thudded = true;
           sfx.thud();
           shake = 1.2;
         }
-        if (koReal >= 3.4) startReplay();
+        if (koReal >= 3.0) startReplay();
       }
+      if (state === 'cutB' && cutd) {
+        cutd.b += dt;
+        cutScale = cutd.b < 1.0 ? 0.12 : Math.min(0.5, 0.12 + (cutd.b - 1.0) * 0.5);
+        const v = mix(100, cutd.cons, smooth(cutd.b / 0.9));
+        $('xrBar').style.width = v + '%';
+        $('xrTxt').textContent = 'CONSCIOUSNESS ' + Math.round(v) + '%';
+      }
+
       const m = Math.floor(remaining / 60), s = Math.floor(remaining % 60);
       $('timer').textContent = m + ':' + String(s).padStart(2, '0');
       $('hpL').style.width = player.hp + '%';
       $('hpR').style.width = foe.hp + '%';
       $('stL').style.width = player.stamina + '%';
+      $('stR').style.width = foe.stamina + '%';
 
-      if (state === 'fight' || state === 'ko') {
+      if (state === 'fight' || state === 'ko' || state === 'cutB') {
         simT += sdt;
         frames.push({ t: simT, s: [player.snapshot(), foe.snapshot()] });
         if (frames.length > 420) frames.shift();
       }
 
-      if (state === 'ko') {
+      if (state === 'cutB' && cutd) {
+        // Close-up on the head, drifting around it
+        cutd.def.pointWorld('head', headV);
+        const a = cutd.att.dir, th = 0.3 + cutd.b * 0.25;
+        camTarget.set(headV.x - a * Math.sin(th) * 1.2, headV.y + 0.04, Math.cos(th) * 1.35);
+        cam.position.lerp(camTarget, 1 - Math.exp(-6 * dt));
+        look.lerp(headV, 1 - Math.exp(-8 * dt));
+        cam.fov = mix(cam.fov, 22, 0.05);
+        cam.updateProjectionMatrix();
+        cam.lookAt(look);
+        if (cutd.b >= 1.9) endCut();
+      } else if (state === 'ko') {
         // Cinematic camera: slow orbit and push-in on the fighter going down
         const prog = clamp(koReal / 3, 0, 1);
         koLoser.pointWorld('head', headV);
@@ -361,8 +594,8 @@ export const match = {
         cam.lookAt(look);
       } else {
         // Audience camera, panning and pulling back with the fighters
-        const px = player.root.position.x, fx = foe.root.position.x;
-        const mid = (px + fx) / 2, span = Math.abs(fx - px);
+        const px = player.root.position.x, fx2 = foe.root.position.x;
+        const mid = (px + fx2) / 2, span = Math.abs(fx2 - px);
         camTarget.set(mid * 0.8, 1.6, 4.4 + Math.max(0, span - 2.2) * 0.55);
         cam.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
         if (shake > 0) {
@@ -371,6 +604,9 @@ export const match = {
           shake = Math.max(0, shake - dt * 4);
         }
         look.lerp(_v.set(mid * 0.9, 1.2, 0), 1 - Math.exp(-6 * dt));
+        fovKick *= Math.exp(-8 * dt);
+        cam.fov = baseFov - fovKick;
+        cam.updateProjectionMatrix();
         cam.lookAt(look);
       }
     }
@@ -381,8 +617,11 @@ export const match = {
       const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
       last = now;
       try {
-        stepSparks(dt);
+        const fxScale = state === 'cutB' ? cutScale : state === 'ko' ? timeScale : state === 'cutA' || state === 'replay' ? 0 : 1;
+        stepFx(dt * fxScale);
+        if (daze > 0) { daze -= dt; if (daze <= 0) el.classList.remove('dazed'); }
         if (state === 'replay') stepReplay(dt);
+        else if (state === 'cutA') stepCutA(dt);
         else if (hitStop > 0) hitStop -= dt;
         else if (state !== 'title') step(dt);
       } catch (err) {
@@ -397,6 +636,8 @@ export const match = {
     cancelAnimationFrame(raf);
     timers.forEach(clearTimeout);
     timers = [];
+    if (keyHandler) removeEventListener('keydown', keyHandler);
+    keyHandler = null;
     if (controls) controls.destroy();
     if (world) world.dispose();
     controls = null;

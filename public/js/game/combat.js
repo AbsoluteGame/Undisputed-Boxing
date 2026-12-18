@@ -8,8 +8,8 @@ export const PUNCHES = {
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-// Tired or slow fighters throw slower punches
-export const punchDuration = (type, f) => PUNCHES[type].dur * (1.3 - f.stats.speed / 200) * (1 + (1 - f.stamina / 100) * 0.5);
+// Fresh fighters throw fast punches; tired ones slow down by up to 60%
+export const punchDuration = (type, f) => PUNCHES[type].dur * (1.3 - f.stats.speed / 200) * (1 + (1 - f.stamina / 100) * 0.6);
 
 // Where a glove can land: [point, radius, region]
 const TARGETS = [['head', 0.33, 'head'], ['chest', 0.4, 'body'], ['abs', 0.34, 'body']];
@@ -41,19 +41,23 @@ export function checkContact(att, def, p, V3) {
   return null;
 }
 
-// Damage comes from how fast the glove was really moving, how squarely it landed, and where.
-// The body then reacts physically (see Fighter.hurt), so hits shove the defender off balance.
+// Damage comes from how fast the glove was really moving, how squarely it landed, where, and how
+// fresh the attacker is. Landing hits drains the defender's stamina, which slows them and weakens
+// their punches. Strong head shots knock the fighter down.
 export function applyHit(att, def, p, c) {
   const speedF = clamp(0.35 + c.speed / 6, 0.5, 1.6);
   const clean = 0.55 * c.align + 0.45 * (1 - c.k);
   const cleanF = 0.35 + 0.65 * clean;
-  let dmg = PUNCHES[p.type].dmg * (0.7 + att.stats.power / 150) * speedF * cleanF * (1 - def.stats.defense / 400);
-  if (c.region === 'body') { dmg *= 0.7; def.stamina = Math.max(0, def.stamina - dmg * 0.8); }
+  const staF = 0.5 + 0.5 * att.stamina / 100;
+  const head = c.region === 'head';
+  let dmg = PUNCHES[p.type].dmg * (0.7 + att.stats.power / 150) * speedF * cleanF * (1 - def.stats.defense / 400) * staF;
+  if (def.grace > 0) dmg *= 0.3;
+  if (!head) dmg *= 0.7;
 
   if (def.blocking && !def.punch) {
     const g = def.guard;
     const ay = (g.l.y + g.r.y) / 2, ax = (g.l.x + g.r.x) / 2;
-    let cov = c.region === 'head' ? 1 - ay / 110 : 0.35 + ay / 160;
+    let cov = head ? 1 - ay / 110 : 0.35 + ay / 160;
     if (p.type === 'hook') cov *= 0.6 + ax / 250;
     else if (p.type === 'uppercut' || p.type === 'overhand') cov *= 0.8;
     cov = clamp(cov, 0.1, 0.95);
@@ -63,15 +67,24 @@ export function applyHit(att, def, p, c) {
     def.stagger = Math.max(def.stagger, 0.08);
     def.hurt(dmg * 0.35);
     def.vx += att.dir * Math.min(0.5, dmg * 0.03);
-    return { kind: cov > 0.6 ? 'block' : 'partial', dmg: taken, ko: false, speedF, clean };
+    return { kind: cov > 0.6 ? 'block' : 'partial', dmg: taken, ko: false, down: false, tko: false, power: 0, speedF, clean };
   }
 
+  def.stamina = Math.max(0, def.stamina - dmg * (head ? 0.7 : 0.9));
   def.hp = Math.max(0, def.hp - dmg);
+  if (head) def.headDmg += dmg;
   def.stagger = clamp(0.15 + dmg / 60, 0.2, 0.5);
   def.hurt(dmg);
   def.vx += att.dir * Math.min(0.8, dmg * 0.05);
-  const crit = clean > 0.7 && speedF > 1.1 && dmg >= 9;
-  const ko = def.hp <= 0 || (crit && c.region === 'head' && dmg >= 14 && def.hp <= 35);
-  const kind = crit ? 'critical' : c.region === 'body' ? 'body' : clean > 0.5 ? 'clean' : 'glance';
-  return { kind, dmg, ko, speedF, clean };
+
+  const power = dmg * speedF * (head ? 1.15 : 0.8);
+  const crit = clean > 0.7 && speedF > 1.1 && dmg >= 8;
+  let ko = def.hp <= 0, down = false, tko = false;
+  if (!ko && def.grace <= 0 && ((head && ((crit && power >= 15 && def.hp <= 70) || power >= 28)) || (!head && power >= 24 && def.hp <= 45))) {
+    down = true;
+    def.downs++;
+    if (def.downs >= 3) { down = false; ko = true; tko = true; }
+  }
+  const kind = crit ? 'critical' : head ? (clean > 0.5 ? 'clean' : 'glance') : 'body';
+  return { kind, dmg, ko, down, tko, power, speedF, clean };
 }
