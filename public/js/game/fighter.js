@@ -10,9 +10,37 @@ const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 const mix = (a, b, t) => a + (b - a) * t;
 const ARM = 0.34, LEG = 0.46, STANCE = -0.55, GC = 0.1, SUB = 1 / 120;
 const LUNGE = { jab: 0.5, cross: 1.3, hook: 1.0, uppercut: 0.8, overhand: 1.6 };
-const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3();
+const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3(), _o = new V3(), _u = new V3();
+const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
 
-// Damped springs give everything weight: overshoot, lag and settle
+// ---- Active ragdoll skeleton -------------------------------------------------
+// 16 joints (particles) joined by fixed-length bones. Gravity, ground contact and bone
+// constraints are always on. "Muscles" pull each joint toward the animated pose; when a
+// fighter is hurt the muscles weaken, and when knocked out they switch off completely.
+const PN = ['P', 'HL', 'HR', 'C', 'N', 'H', 'SL', 'SR', 'EL', 'ER', 'WL', 'WR', 'KL', 'KR', 'AL', 'AR'];
+const I = {};
+PN.forEach((n, i) => { I[n] = i; });
+const PR = { P: 0.14, HL: 0.12, HR: 0.12, C: 0.2, N: 0.08, H: 0.13, SL: 0.1, SR: 0.1, EL: 0.06, ER: 0.06, WL: 0.08, WR: 0.08, KL: 0.08, KR: 0.08, AL: 0.06, AR: 0.06 };
+const PS = { P: 60, HL: 60, HR: 60, C: 60, N: 60, H: 22, SL: 60, SR: 60, EL: 42, ER: 42, WL: 45, WR: 45, KL: 48, KR: 48, AL: 70, AR: 70 };
+const IM = { P: 0.5, HL: 0.5, HR: 0.5, C: 0.4, N: 0.6, H: 1.2, SL: 0.5, SR: 0.5, EL: 1.2, ER: 1.2, WL: 1.4, WR: 1.4, KL: 1, KR: 1, AL: 0.8, AR: 0.8 };
+const REST = { P: [0, 0, 0], HL: [0.1, 0, 0], HR: [-0.1, 0, 0], C: [0, 0.49, 0], N: [0, 0.73, 0], SL: [0.28, 0.55, 0], SR: [-0.28, 0.55, 0] };
+const LINKS = [];
+(() => {
+  const ids = Object.keys(REST);
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = ids[i], b = ids[j];
+      if ((a === 'HL' || a === 'HR') && b !== 'P' && b !== 'HL' && b !== 'HR') continue;
+      if ((b === 'HL' || b === 'HR') && a !== 'P' && a !== 'HL' && a !== 'HR') continue;
+      LINKS.push([I[a], I[b], Math.hypot(REST[a][0] - REST[b][0], REST[a][1] - REST[b][1], REST[a][2] - REST[b][2])]);
+    }
+  }
+  [['N', 'H', 0.1404], ['SL', 'EL', ARM], ['EL', 'WL', ARM], ['SR', 'ER', ARM], ['ER', 'WR', ARM], ['HL', 'KL', LEG], ['KL', 'AL', LEG], ['HR', 'KR', LEG], ['KR', 'AR', LEG]]
+    .forEach(([a, b, l]) => LINKS.push([I[a], I[b], l]));
+})();
+
+// Damped springs drive the animation targets (weight shift, twist, lean)
 class Spring {
   constructor(k, d, x = 0) { this.k = k; this.d = d; this.x = x; this.v = 0; this.t = x; }
   step(dt) {
@@ -104,9 +132,10 @@ function punchTarget(p, pr, rest, f, out) {
   return tw;
 }
 
-// pose: x = inward, y = drop, z = forward (0-100 each)
+// pose = { l: {x,y,z}, r: {x,y,z} }; x = inward, y = drop, z = forward (0-100 each)
 function poseHand(pose, side, f) {
-  return new V3(side * (0.4 - pose.x * 0.0035) + f.lean * 0.3, 1.72 - pose.y * 0.0067 - f.crouch * 0.3, 0.18 + pose.z * 0.0045);
+  const q = side === 1 ? pose.l : pose.r;
+  return new V3(side * (0.4 - q.x * 0.0035) + f.lean * 0.3, 1.72 - q.y * 0.0067 - f.crouch * 0.3, 0.18 + q.z * 0.0045);
 }
 
 export class Fighter {
@@ -120,12 +149,15 @@ export class Fighter {
     this.lean = 0; this.leanT = 0; this.crouch = 0; this.crouchT = 0;
     this.stagger = 0; this.clock = 0; this.dashCd = 0;
     this.vx = 0; this.desiredV = 0; this.lastX = 0; this.started = false;
-    this.theta = 0; this.fallW = 0;
     this.blocking = false;
     this.punch = null;
     this.lastPunch = null;
     this.down = false;
     this.tracked = false;
+    this.kinematic = false;   // true = skip physics (used by the character preview)
+    this.phys = false;
+    this.str = 1;             // muscle strength 0..1
+    this.limp = 0;
     this.gpos = { l: new V3(), r: new V3() };
     this.gvel = { l: new V3(), r: new V3() };
 
@@ -134,9 +166,12 @@ export class Fighter {
     this.twistS = new Spring(220, 22);
     this.pitchS = new Spring(110, 9);
     this.rollS = new Spring(110, 9);
-    this.headP = new Spring(160, 8);
-    this.headY = new Spring(160, 8);
     this.ft = { l: { x: 0.12, z: 0.32, y: 0, t: 1, from: 0, to: 0 }, r: { x: -0.22, z: -0.22, y: 0, t: 1, from: 0, to: 0 } };
+
+    this.P = PN.map(n => ({ x: new V3(), v: new V3(), pred: new V3(), tgt: new V3(), r: PR[n], s: PS[n], im: IM[n] }));
+    this.tl = PN.map(() => new V3());
+    this.loc = PN.map(() => new V3());
+    this.invM = new THREE.Matrix4();
 
     const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65, ...o });
     this.skinMat = std(skin);
@@ -148,12 +183,22 @@ export class Fighter {
     this.root.add(this.body);
     const B = this.body;
 
+    // Torso: V-taper barrel chest, pecs, deltoids, traps, neck, shorts
     const T = this.torso = new THREE.Group();
+    const barrelGeo = new THREE.CylinderGeometry(0.235, 0.17, 0.64, 18);
+    const barrel = new THREE.Mesh(barrelGeo, this.skinMat);
+    barrel.scale.z = 0.62; barrel.position.y = 0.3;
+    const barrelInk = new THREE.Mesh(barrelGeo, INK);
+    barrelInk.scale.set(1.07, 1.02, 1.07);
+    barrel.add(barrelInk);
     T.add(
-      blob(SPH, this.skinMat, 0.19, 0.2, 0.14, 0, 0.14, 0),
-      blob(SPH, this.skinMat, 0.27, 0.25, 0.17, 0, 0.4, 0),
-      blob(SPH, this.skinMat, 0.1, 0.1, 0.1, 0.28, 0.46, 0),
-      blob(SPH, this.skinMat, 0.1, 0.1, 0.1, -0.28, 0.46, 0)
+      barrel,
+      blob(SPH, this.skinMat, 0.125, 0.09, 0.075, 0.11, 0.44, 0.1, 0),
+      blob(SPH, this.skinMat, 0.125, 0.09, 0.075, -0.11, 0.44, 0.1, 0),
+      blob(SPH, this.skinMat, 0.095, 0.1, 0.095, 0.3, 0.47, 0),
+      blob(SPH, this.skinMat, 0.095, 0.1, 0.095, -0.3, 0.47, 0),
+      blob(SPH, this.skinMat, 0.11, 0.05, 0.07, 0.1, 0.6, -0.02, 0),
+      blob(SPH, this.skinMat, 0.11, 0.05, 0.07, -0.1, 0.6, -0.02, 0)
     );
     const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.14, 10), this.skinMat);
     neck.position.y = 0.6;
@@ -172,6 +217,7 @@ export class Fighter {
       T.add(belt);
     }
 
+    // Head: skull, jaw, nose, eyes, ears, hair
     const H = this.headG = new THREE.Group();
     H.position.y = 0.64;
     H.add(
@@ -200,6 +246,7 @@ export class Fighter {
     const pt = (parent, x, y, z) => { const o = new THREE.Object3D(); o.position.set(x, y, z); parent.add(o); return o; };
     this.pts = { head: pt(H, 0, 0.14, 0.01), chest: pt(T, 0, 0.4, 0), abs: pt(T, 0, 0.14, 0) };
 
+    // Arms and gloves
     this.seg = { lu: taper(this.skinMat, 0.064, 0.054), lf: taper(this.skinMat, 0.054, 0.044), ru: taper(this.skinMat, 0.064, 0.054), rf: taper(this.skinMat, 0.054, 0.044) };
     this.elb = { l: blob(SPH, this.skinMat, 0.056, 0.056, 0.056, 0, 0, 0), r: blob(SPH, this.skinMat, 0.056, 0.056, 0.056, 0, 0, 0) };
     const makeGlove = () => {
@@ -211,8 +258,9 @@ export class Fighter {
     this.glv = { l: makeGlove(), r: makeGlove() };
     this.gc = { l: pt(this.glv.l, 0, GC, 0), r: pt(this.glv.r, 0, GC, 0) };
 
-    this.leg = { lu: taper(this.skinMat, 0.1, 0.075), lf: taper(this.skinMat, 0.07, 0.05), ru: taper(this.skinMat, 0.1, 0.075), rf: taper(this.skinMat, 0.07, 0.05) };
-    this.knee = { l: blob(SPH, this.skinMat, 0.07, 0.07, 0.07, 0, 0, 0), r: blob(SPH, this.skinMat, 0.07, 0.07, 0.07, 0, 0, 0) };
+    // Legs
+    this.leg = { lu: taper(this.skinMat, 0.105, 0.075), lf: taper(this.skinMat, 0.075, 0.05), ru: taper(this.skinMat, 0.105, 0.075), rf: taper(this.skinMat, 0.075, 0.05) };
+    this.knee = { l: blob(SPH, this.skinMat, 0.075, 0.075, 0.075, 0, 0, 0), r: blob(SPH, this.skinMat, 0.075, 0.075, 0.075, 0, 0, 0) };
     this.foot = { l: blob(SPH, dark, 0.075, 0.05, 0.15, 0, 0, 0, 1.1), r: blob(SPH, dark, 0.075, 0.05, 0.15, 0, 0, 0, 1.1) };
 
     [...Object.values(this.seg), ...Object.values(this.elb), ...Object.values(this.glv), ...Object.values(this.leg), ...Object.values(this.knee), ...Object.values(this.foot)].forEach(m => B.add(m));
@@ -229,24 +277,101 @@ export class Fighter {
     this.punch = { type, side, D: dur, t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
   }
 
-  // Impact: rocks the torso back and snaps the head
+  // A real impact: shoves the joints away from the attacker and weakens the muscles for a moment
   hurt(power) {
-    const k = Math.min(1.6, power / 10);
-    this.pitchS.v -= 3.2 * k;
-    this.headP.v -= 11 * k;
-    this.headY.v += (Math.random() - 0.5) * 14 * k;
-    this.rollS.v += (Math.random() - 0.5) * 5 * k;
+    const k = Math.min(1.6, power / 10), dx = -this.dir, P = this.P;
+    P[I.H].v.x += dx * 2.6 * k; P[I.H].v.y += 0.6 * k; P[I.H].v.z += (Math.random() - 0.5) * 2.2 * k;
+    P[I.N].v.x += dx * 1.6 * k;
+    P[I.C].v.x += dx * 1.1 * k;
+    P[I.P].v.x += dx * 0.4 * k;
+    this.limp = Math.max(this.limp, clamp(power / 16, 0.15, 0.75));
   }
 
+  // Knockout: the muscles switch off and the body collapses as a ragdoll
   startFall(power = 1) {
     if (this.down) return;
     this.down = true;
     this.blocking = false;
     this.punch = null;
-    this.fallW = 0.8 + power * 0.9;
-    this.headP.k = 40; this.headP.d = 4;
-    this.headP.v -= 8 * power;
-    this.pitchS.v -= 2 * power;
+    const dx = -this.dir, P = this.P;
+    P[I.H].v.x += dx * 4 * power; P[I.H].v.y += 1.5;
+    P[I.N].v.x += dx * 3 * power;
+    P[I.C].v.x += dx * 2.5 * power;
+    P[I.P].v.x += dx * 1.4 * power;
+  }
+
+  simulate(dt) {
+    const n = 3, h = dt / n, P = this.P, m = this.str;
+    const damp = 0.97 - 0.42 * m;
+    for (let s = 0; s < n; s++) {
+      for (const p of P) {
+        p.v.y -= 9.8 * h;
+        p.v.multiplyScalar(damp);
+        p.pred.copy(p.x).addScaledVector(p.v, h);
+        p.pred.lerp(p.tgt, 1 - Math.exp(-p.s * m * h));
+      }
+      for (let it = 0; it < 4; it++) {
+        for (const [a, b, len] of LINKS) {
+          const A = P[a], B = P[b];
+          _d.subVectors(B.pred, A.pred);
+          const dist = _d.length();
+          if (dist < 1e-6) continue;
+          const diff = (dist - len) / dist, w = A.im + B.im;
+          A.pred.addScaledVector(_d, diff * A.im / w);
+          B.pred.addScaledVector(_d, -diff * B.im / w);
+        }
+      }
+      for (const p of P) {
+        if (p.pred.y < p.r) {
+          p.pred.y = p.r;
+          if (m < 0.35) { p.pred.x += (p.x.x - p.pred.x) * 0.4; p.pred.z += (p.x.z - p.pred.z) * 0.4; }
+        }
+        p.v.subVectors(p.pred, p.x).divideScalar(h);
+        p.x.copy(p.pred);
+        if (!(p.x.x === p.x.x && p.x.y === p.x.y && p.x.z === p.x.z)) { p.x.copy(p.tgt); p.v.set(0, 0, 0); }
+      }
+    }
+  }
+
+  // Dress the skeleton: bones, torso, head and gloves follow the simulated joints
+  render() {
+    const inv = this.invM.copy(this.root.matrixWorld).invert();
+    const L = this.loc;
+    for (let i = 0; i < this.P.length; i++) L[i].copy(this.P[i].x).applyMatrix4(inv);
+
+    const T = this.torso;
+    const up = _u.subVectors(L[I.N], L[I.P]).normalize();
+    const lat = _l.subVectors(L[I.SL], L[I.SR]).normalize();
+    const fwd = _f.crossVectors(lat, up).normalize();
+    if (fwd.lengthSq() > 1e-6) {
+      lat.crossVectors(up, fwd);
+      _m.makeBasis(lat, up, fwd);
+      T.quaternion.setFromRotationMatrix(_m);
+      T.position.copy(L[I.P]).addScaledVector(up, 0.09);
+      const hup = _h.subVectors(L[I.H], L[I.N]).normalize();
+      const hf = _g.copy(fwd).addScaledVector(hup, -fwd.dot(hup)).normalize();
+      if (hf.lengthSq() > 1e-6) {
+        const hl = _k.crossVectors(hup, hf);
+        _m.makeBasis(hl, hup, hf);
+        _q.setFromRotationMatrix(_m);
+        this.headG.quaternion.copy(T.quaternion).invert().multiply(_q);
+      }
+    }
+
+    ['l', 'r'].forEach(h => {
+      const S = h === 'l' ? I.SL : I.SR, E = h === 'l' ? I.EL : I.ER, W = h === 'l' ? I.WL : I.WR;
+      const K = h === 'l' ? I.KL : I.KR, A = h === 'l' ? I.AL : I.AR, HP = h === 'l' ? I.HL : I.HR;
+      place(this.seg[h + 'u'], L[S], L[E]);
+      place(this.seg[h + 'f'], L[E], L[W]);
+      this.elb[h].position.copy(L[E]);
+      this.glv[h].position.copy(L[W]);
+      this.glv[h].quaternion.setFromUnitVectors(UP, _v.subVectors(L[W], L[E]).normalize());
+      place(this.leg[h + 'u'], L[HP], L[K]);
+      place(this.leg[h + 'f'], L[K], L[A]);
+      this.knee[h].position.copy(L[K]);
+      this.foot[h].position.set(L[A].x, L[A].y - 0.04, L[A].z + 0.05);
+    });
+    this.shadow.position.set(L[I.P].x, 0.015, L[I.P].z);
   }
 
   update(dt) {
@@ -256,8 +381,11 @@ export class Fighter {
     this.clock += dt;
     if (this.dashCd > 0) this.dashCd -= dt;
     this.stagger = Math.max(0, this.stagger - dt);
+    this.limp = Math.max(0, this.limp - 2.2 * dt);
+    const strT = this.down ? 0 : 1 - this.limp;
+    this.str += (strT - this.str) * Math.min(1, dt * (this.down ? 10 : 14));
 
-    // Movement with momentum: speed builds up and bleeds off, impacts and lunges add real velocity
+    // Movement with momentum: speed builds up and bleeds off; impacts and lunges add real velocity
     const dz = (this.root.position.x - this.lastX) * this.dir;
     this.lastX = this.root.position.x;
     if (this.down) this.vx *= Math.exp(-3 * dt);
@@ -317,66 +445,57 @@ export class Fighter {
     this.twistS.t = tw; this.twistS.step(dt);
     this.pitchS.t = this.down ? 0 : clamp(fv * 0.035, -0.12, 0.15); this.pitchS.step(dt);
     this.rollS.t = 0; this.rollS.step(dt);
-    this.headP.t = this.down ? -0.7 * Math.min(1, this.theta) : 0; this.headP.step(dt);
-    this.headY.t = 0; this.headY.step(dt);
 
-    // Falling: an inverted pendulum with a small bounce on the canvas
-    if (this.down) {
-      this.fallW += (10.9 * Math.sin(this.theta + 0.12) - this.fallW * 0.6) * dt;
-      this.theta += this.fallW * dt;
-      if (this.theta >= 1.5) { this.theta = 1.5; this.fallW = this.fallW > 0.7 ? -this.fallW * 0.28 : 0; }
-      if (this.theta < 0) { this.theta = 0; this.fallW = 0; }
-    }
-    this.body.rotation.x = -this.theta;
-    this.body.position.y = Math.sin(this.theta) * 0.2;
-
+    // Animated pose = the targets the muscles pull toward
     const bounce = this.down ? 0 : Math.sin(this.clock * 7) * 0.012;
     const sway = this.down ? 0 : Math.sin(this.clock * 3.5) * 0.012;
-    const sag = this.crouch * 0.3 + Math.min(1, this.theta * 3) * 0.35 + dip;
-    const hipY = 0.86 - sag + bounce;
-    const T = this.torso;
-    T.position.set(this.lean * 0.3 + sway, hipY + 0.09, this.pitchS.x * 0.35);
-    T.rotation.set(this.pitchS.x, STANCE + this.twistS.x, -this.lean * 0.3 + this.rollS.x);
+    const hipY = 0.86 - (this.crouch * 0.3 + dip) + bounce;
+    const T = this.torso, tl = this.tl;
+    T.rotation.set(this.pitchS.x, STANCE + this.twistS.x, -this.lean * 0.45 + this.rollS.x);
+    T.position.set(sway, hipY, 0).add(_o.set(0, 0.09, 0).applyQuaternion(T.quaternion));
     T.updateMatrix();
-    this.headG.rotation.set(this.headP.x, this.headY.x, -this.lean * 0.1);
+    tl[I.P].set(sway, hipY, 0);
+    tl[I.HL].set(sway + 0.1, hipY, 0);
+    tl[I.HR].set(sway - 0.1, hipY, 0);
+    tl[I.C].set(0, 0.4, 0).applyMatrix4(T.matrix);
+    tl[I.N].set(0, 0.64, 0).applyMatrix4(T.matrix);
+    tl[I.H].set(0, 0.78, 0.01).applyMatrix4(T.matrix);
+    tl[I.SL].set(0.28, 0.46, 0).applyMatrix4(T.matrix);
+    tl[I.SR].set(-0.28, 0.46, 0).applyMatrix4(T.matrix);
 
-    const sh = { l: new V3(0.28, 0.46, 0).applyMatrix4(T.matrix), r: new V3(-0.28, 0.46, 0).applyMatrix4(T.matrix) };
     ['l', 'r'].forEach(h => {
       const side = h === 'l' ? 1 : -1;
+      const S = h === 'l' ? I.SL : I.SR, E = h === 'l' ? I.EL : I.ER, W = h === 'l' ? I.WL : I.WR;
+      const K = h === 'l' ? I.KL : I.KR, A = h === 'l' ? I.AL : I.AR, HP = h === 'l' ? I.HL : I.HR;
       const hs = this.handS[h];
-      if (this.down) {
-        hs.t.copy(sh[h]).add(_a.set(side * 0.32, -0.55, -0.15));
-        hs.k = 14; hs.d = 2.5;
-        hs.v.x += side * 0.5 * this.fallW * dt;
-        hs.v.y += 1.2 * this.fallW * dt;
-        hs.v.z += 0.6 * this.fallW * dt;
-      } else {
-        hs.t.copy(targets[h]);
-        const hot = striking && p.side === side;
-        hs.k = hot ? 900 : 260;
-        hs.d = hot ? 50 : 26;
-      }
+      hs.t.copy(targets[h]);
+      const hot = striking && p.side === side;
+      hs.k = hot ? 900 : 260;
+      hs.d = hot ? 50 : 26;
+      this.P[W].s = hot ? 130 : 45;
       hs.step(dt);
-      const dirS = _p.subVectors(hs.p, sh[h]).normalize();
+      const dirS = _p.subVectors(hs.p, tl[S]).normalize();
       const wrist = hs.p.clone().addScaledVector(dirS, -GC);
-      const { mid, end } = bend(sh[h], wrist, ARM, ARM, new V3(side * 0.6, -1, -0.3));
-      place(this.seg[h + 'u'], sh[h], mid);
-      place(this.seg[h + 'f'], mid, end);
-      this.elb[h].position.copy(mid);
-      this.glv[h].position.copy(end);
-      this.glv[h].quaternion.setFromUnitVectors(UP, _v.subVectors(end, mid).normalize());
+      const arm = bend(tl[S], wrist, ARM, ARM, new V3(side * 0.6, -1, -0.3));
+      tl[E].copy(arm.mid);
+      tl[W].copy(arm.end);
+      const f = F[h];
+      const leg = bend(tl[HP], new V3(f.x, 0.09 + f.y, f.z), LEG, LEG, new V3(side * 0.15, 0, 1));
+      tl[K].copy(leg.mid);
+      tl[A].copy(leg.end);
     });
 
-    ['l', 'r'].forEach(h => {
-      const side = h === 'l' ? 1 : -1, f = F[h];
-      const hip = new V3(side * 0.1 + sway, hipY, 0);
-      const { mid, end } = bend(hip, new V3(f.x, 0.09 + f.y, f.z), LEG, LEG, new V3(side * 0.15, 0, 1));
-      place(this.leg[h + 'u'], hip, mid);
-      place(this.leg[h + 'f'], mid, end);
-      this.knee[h].position.copy(mid);
-      this.foot[h].position.set(end.x, end.y - 0.04, end.z + 0.05);
-    });
-    this.shadow.position.x = this.lean * 0.3;
+    // Muscles pull the simulated skeleton toward that pose, then the model is dressed on the skeleton
+    this.root.updateMatrixWorld(true);
+    const mw = this.root.matrixWorld;
+    for (let i = 0; i < this.P.length; i++) this.P[i].tgt.copy(tl[i]).applyMatrix4(mw);
+    if (!this.phys || this.kinematic) {
+      for (const q of this.P) { q.x.copy(q.tgt); q.v.set(0, 0, 0); }
+      this.phys = true;
+    } else {
+      this.simulate(dt);
+    }
+    this.render();
   }
 
   pointWorld(name, out) { return this.pts[name].getWorldPosition(out); }

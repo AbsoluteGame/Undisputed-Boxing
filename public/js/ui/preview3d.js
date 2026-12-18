@@ -20,6 +20,7 @@ export function mountPreview(container, showGuard) {
   cam.lookAt(0, 1.0, 0);
 
   const f = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped });
+  f.kinematic = true;
   f.blocking = showGuard;
   scene.add(f.root);
 
@@ -35,7 +36,7 @@ export function mountPreview(container, showGuard) {
   const loop = t => {
     if (!alive) return;
     raf = requestAnimationFrame(loop);
-    const dt = Math.min(0.05, (t - last) / 1000);
+    const dt = Math.max(0, Math.min(0.05, (t - last) / 1000));
     last = t;
     f.root.rotation.y += dt * 0.7;
     f.guard = profile.guard;
