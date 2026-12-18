@@ -13,6 +13,8 @@ const BONUS = { easy: 0, medium: 20, hard: 50, pro: 100 };
 const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss' };
 const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss' };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 
 let raf, world, controls, timers = [];
 
@@ -28,7 +30,7 @@ export const match = {
         <div class='hbar right'><span class='nm'>${bd.name}</span><div class='bar'><i id='hpR'></i></div></div>
       </div>
       <div class='feed left' id='feedL'></div><div class='feed right' id='feedR'></div>
-      <div class='banner' id='banner'></div><div class='bars'></div>
+      <div class='banner' id='banner'></div><div class='vig'></div><div class='bars'></div><div class='flash' id='flash'></div>
       <div class='replay' id='replay' hidden><span id='rlabel'></span><button class='btn' id='rskip'>Skip</button></div></div>`;
     const el = root.querySelector('.match');
     const $ = id => root.querySelector('#' + id);
@@ -51,11 +53,11 @@ export const match = {
     const bot = new Bot(foe, player);
     controls = mountControls(el);
 
-    let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, koTimer = 0, failed = false;
-    let koWinner = null, koLoser = null;
+    let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, failed = false;
+    let koWinner = null, koLoser = null, koReal = 0, timeScale = 1, thudded = false;
     const frames = [];
     let rf = [], rIdx = 0, rT = 0, angle = 0;
-    const camTarget = new THREE.Vector3(0, 1.6, 4.6), headV = new THREE.Vector3(), look = new THREE.Vector3(0, 1.2, 0), _v = new THREE.Vector3(), hitV = new THREE.Vector3();
+    const camTarget = new THREE.Vector3(0, 1.6, 4.6), headV = new THREE.Vector3(), look = new THREE.Vector3(0, 1.2, 0), _v = new THREE.Vector3(), hitV = new THREE.Vector3(), pelV = new THREE.Vector3();
 
     // Impact sparks
     const sparks = [];
@@ -98,6 +100,12 @@ export const match = {
       b.classList.remove('show');
       void b.offsetWidth;
       b.classList.add('show');
+    };
+    const flash = () => {
+      const f = $('flash');
+      f.classList.remove('go');
+      void f.offsetWidth;
+      f.classList.add('go');
     };
 
     const popup = (side, kind, dmg) => {
@@ -161,33 +169,38 @@ export const match = {
       if (r.ko) startKO(att, def, r.dmg);
     }
 
+    // ---- Knockout sequence: freeze, slow-motion collapse with an orbiting camera, two replays, title ----
     function startKO(att, def, dmg) {
       state = 'ko';
       koWinner = att; koLoser = def;
       def.hp = 0;
       def.startFall(clamp(dmg / 10, 0.6, 2));
-      def.vx += att.dir * 3;
       att.blocking = false;
-      hitStop = 0.35;
-      koTimer = 1.0;
+      hitStop = 0.4;
+      koReal = 0; timeScale = 0.2; thudded = false;
       impactT = simT;
       shake = 2.2;
+      el.classList.add('cine');
+      $('replay').hidden = false;
+      $('rlabel').textContent = 'SLOW MOTION';
+      $('rskip').onclick = showTitle;
+      flash();
       sfx.ko();
+      sfx.drone();
     }
 
     function startReplay() {
       state = 'replay';
-      el.classList.add('replaying');
-      rf = frames.filter(f => f.t >= impactT - 0.45);
+      rf = frames.filter(f => f.t >= impactT - 0.3);
       angle = 0; rIdx = 0; rT = rf[0].t;
-      $('replay').hidden = false;
       $('rlabel').textContent = 'REPLAY 1/2';
-      $('rskip').onclick = showTitle;
+      cam.fov = 30;
+      cam.updateProjectionMatrix();
       cam.position.set(0, 1.7, 3.0);
     }
 
     function stepReplay(dt) {
-      rT += dt * 0.35;
+      rT += dt * 0.5;
       while (rIdx + 1 < rf.length && rf[rIdx + 1].t <= rT) rIdx++;
       const fr = rf[rIdx];
       player.restore(fr.s[0]);
@@ -196,8 +209,9 @@ export const match = {
       foe.root.updateMatrixWorld(true);
       koLoser.pointWorld('head', headV);
       const a = koWinner.dir;
-      if (angle === 0) camTarget.set(headV.x - a * 0.8, headV.y + 0.1, 3.0);
-      else camTarget.set(headV.x + a * 1.6, headV.y - 0.35, -2.6);
+      const span = Math.max(0.1, rf[rf.length - 1].t - rf[0].t), prog = clamp((rT - rf[0].t) / span, 0, 1);
+      if (angle === 0) camTarget.set(headV.x - a * (0.8 + 0.5 * prog), headV.y + 0.1, 3.0 - 0.7 * prog);
+      else camTarget.set(headV.x + a * (1.6 - 0.5 * prog), headV.y - 0.35 + 0.3 * prog, -2.6 + 0.4 * prog);
       cam.position.lerp(camTarget, 1 - Math.exp(-8 * dt));
       cam.lookAt(headV);
       if (rT > rf[rf.length - 1].t + 0.4) {
@@ -215,7 +229,6 @@ export const match = {
     function showTitle() {
       if (state === 'title' || state === 'over') return;
       state = 'title';
-      el.classList.remove('replaying');
       $('replay').hidden = true;
       const t = document.createElement('div');
       t.className = 'kotitle';
@@ -236,7 +249,9 @@ export const match = {
 
     function showResult(kind, winner) {
       state = 'over';
-      el.classList.remove('replaying');
+      el.classList.remove('cine');
+      cam.fov = 36;
+      cam.updateProjectionMatrix();
       const won = winner === player, draw = !winner;
       const koWin = won && kind === 'ko';
       const coins = draw ? 15 : won ? 40 + BONUS[diff] + (koWin ? 20 : 0) : 10;
@@ -263,6 +278,7 @@ export const match = {
 
     function step(dt) {
       const fighting = state === 'fight';
+      const sdt = state === 'ko' ? dt * timeScale : dt;
       let want = 0;
       if (fighting && !player.down) {
         const slow = player.punch || player.stagger > 0.15 ? 0.5 : 1;
@@ -278,13 +294,13 @@ export const match = {
 
       player.desiredV = want;
       foe.desiredV = bot.vx;
-      player.update(dt);
-      foe.update(dt);
+      player.update(sdt);
+      foe.update(sdt);
       constrain();
       player.root.updateMatrixWorld(true);
       foe.root.updateMatrixWorld(true);
-      player.trackGloves(dt);
-      foe.trackGloves(dt);
+      player.trackGloves(sdt);
+      foe.trackGloves(sdt);
 
       [[player, foe], [foe, player]].forEach(([att, def]) => {
         if (state === 'fight' && att.punch) {
@@ -302,7 +318,7 @@ export const match = {
       });
 
       [player, foe].forEach(f => {
-        if (!f.punch && !f.down) f.stamina = Math.min(100, f.stamina + (10 + f.stats.stamina * 0.12) * dt);
+        if (!f.punch && !f.down) f.stamina = Math.min(100, f.stamina + (10 + f.stats.stamina * 0.12) * sdt);
       });
 
       if (state === 'fight') {
@@ -310,8 +326,14 @@ export const match = {
         if (remaining <= 0) { remaining = 0; endMatch(); }
       }
       if (state === 'ko') {
-        koTimer -= dt;
-        if (koTimer <= 0) startReplay();
+        koReal += dt;
+        timeScale = koReal < 2.4 ? 0.2 : Math.min(1, 0.2 + ((koReal - 2.4) / 0.7) * 0.8);
+        if (!thudded && koReal > 0.2 && koLoser.pelvisY() < 0.3) {
+          thudded = true;
+          sfx.thud();
+          shake = 1.2;
+        }
+        if (koReal >= 3.4) startReplay();
       }
       const m = Math.floor(remaining / 60), s = Math.floor(remaining % 60);
       $('timer').textContent = m + ':' + String(s).padStart(2, '0');
@@ -320,23 +342,37 @@ export const match = {
       $('stL').style.width = player.stamina + '%';
 
       if (state === 'fight' || state === 'ko') {
-        simT += dt;
+        simT += sdt;
         frames.push({ t: simT, s: [player.snapshot(), foe.snapshot()] });
-        if (frames.length > 240) frames.shift();
+        if (frames.length > 420) frames.shift();
       }
 
-      // Audience camera, panning and pulling back with the fighters
-      const px = player.root.position.x, fx = foe.root.position.x;
-      const mid = (px + fx) / 2, span = Math.abs(fx - px);
-      camTarget.set(mid * 0.8, 1.6, 4.4 + Math.max(0, span - 2.2) * 0.55);
-      cam.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
-      if (shake > 0) {
-        cam.position.x += (Math.random() - 0.5) * shake * 0.1;
-        cam.position.y += (Math.random() - 0.5) * shake * 0.1;
-        shake = Math.max(0, shake - dt * 4);
+      if (state === 'ko') {
+        // Cinematic camera: slow orbit and push-in on the fighter going down
+        const prog = clamp(koReal / 3, 0, 1);
+        koLoser.pointWorld('head', headV);
+        koLoser.pointWorld('chest', pelV);
+        const a = koWinner.dir, th = 0.15 + prog * 0.85, dist = mix(3.4, 2.0, smooth(prog));
+        camTarget.set(pelV.x - a * Math.sin(th) * dist, 1.0 + 0.5 * (1 - prog), Math.cos(th) * dist);
+        cam.position.lerp(camTarget, 1 - Math.exp(-4 * dt));
+        look.lerp(_v.set(pelV.x, mix(pelV.y, headV.y, 0.5), pelV.z), 1 - Math.exp(-6 * dt));
+        cam.fov = mix(36, 27, smooth(prog));
+        cam.updateProjectionMatrix();
+        cam.lookAt(look);
+      } else {
+        // Audience camera, panning and pulling back with the fighters
+        const px = player.root.position.x, fx = foe.root.position.x;
+        const mid = (px + fx) / 2, span = Math.abs(fx - px);
+        camTarget.set(mid * 0.8, 1.6, 4.4 + Math.max(0, span - 2.2) * 0.55);
+        cam.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
+        if (shake > 0) {
+          cam.position.x += (Math.random() - 0.5) * shake * 0.1;
+          cam.position.y += (Math.random() - 0.5) * shake * 0.1;
+          shake = Math.max(0, shake - dt * 4);
+        }
+        look.lerp(_v.set(mid * 0.9, 1.2, 0), 1 - Math.exp(-6 * dt));
+        cam.lookAt(look);
       }
-      look.lerp(_v.set(mid * 0.9, 1.2, 0), 1 - Math.exp(-6 * dt));
-      cam.lookAt(look);
     }
 
     let last = performance.now();

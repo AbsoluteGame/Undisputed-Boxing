@@ -50,5 +50,7 @@ export const sfx = {
   block() { tone(220, 0.06, 'square', 0.22); noise(0.05, 0.2, 3000); },
   bell() { tone(880, 1.2, 'sine', 0.3); tone(1320, 0.9, 'sine', 0.15); },
   beep(high) { tone(high ? 880 : 520, 0.15, 'square', 0.15); },
-  ko() { tone(120, 0.7, 'sawtooth', 0.4, 40); }
+  ko() { tone(120, 0.7, 'sawtooth', 0.4, 40); },
+  thud() { tone(90, 0.35, 'sine', 0.9, 35); noise(0.2, 0.6, 180); },
+  drone() { tone(60, 3, 'sine', 0.25, 42); }
 };

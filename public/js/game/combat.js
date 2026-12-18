@@ -41,7 +41,8 @@ export function checkContact(att, def, p, V3) {
   return null;
 }
 
-// Damage comes from how fast the glove was really moving, how squarely it landed, and where
+// Damage comes from how fast the glove was really moving, how squarely it landed, and where.
+// The body then reacts physically (see Fighter.hurt), so hits shove the defender off balance.
 export function applyHit(att, def, p, c) {
   const speedF = clamp(0.35 + c.speed / 6, 0.5, 1.6);
   const clean = 0.55 * c.align + 0.45 * (1 - c.k);
@@ -60,15 +61,15 @@ export function applyHit(att, def, p, c) {
     def.hp = Math.max(1, def.hp - taken);
     def.stamina = Math.max(0, def.stamina - dmg * cov * 0.9);
     def.stagger = Math.max(def.stagger, 0.08);
-    def.hurt(dmg * 0.25);
-    def.vx += att.dir * Math.min(1.5, dmg * 0.08);
+    def.hurt(dmg * 0.35);
+    def.vx += att.dir * Math.min(0.5, dmg * 0.03);
     return { kind: cov > 0.6 ? 'block' : 'partial', dmg: taken, ko: false, speedF, clean };
   }
 
   def.hp = Math.max(0, def.hp - dmg);
   def.stagger = clamp(0.15 + dmg / 60, 0.2, 0.5);
   def.hurt(dmg);
-  def.vx += att.dir * Math.min(3.5, dmg * 0.22);
+  def.vx += att.dir * Math.min(0.8, dmg * 0.05);
   const crit = clean > 0.7 && speedF > 1.1 && dmg >= 9;
   const ko = def.hp <= 0 || (crit && c.region === 'head' && dmg >= 14 && def.hp <= 35);
   const kind = crit ? 'critical' : c.region === 'body' ? 'body' : clean > 0.5 ? 'clean' : 'glance';

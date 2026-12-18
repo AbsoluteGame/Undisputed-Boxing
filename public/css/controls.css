@@ -45,11 +45,18 @@
 .lean.r { right: calc(3vw + env(safe-area-inset-right)); }
 .lean.on { background: rgba(224,173,69,.75); color: #1b1305; }
 
-.bars::before, .bars::after { content: ''; position: absolute; left: 0; right: 0; height: 9vh; background: #000; z-index: 8; transition: transform .4s; pointer-events: none; }
+/* Cinematic mode: letterbox bars, vignette and muted colour for the knockout and replays */
+.bars::before, .bars::after { content: ''; position: absolute; left: 0; right: 0; height: 9vh; background: #000; z-index: 8; transition: transform .5s; pointer-events: none; }
 .bars::before { top: 0; transform: translateY(-100%); }
 .bars::after { bottom: 0; transform: translateY(100%); }
-.match.replaying .bars::before, .match.replaying .bars::after { transform: none; }
-.match.replaying .pad, .match.replaying .lean, .match.replaying .hud, .match.replaying .feed { display: none; }
+.match.cine .bars::before, .match.cine .bars::after { transform: none; }
+.vig { position: absolute; inset: 0; pointer-events: none; z-index: 7; opacity: 0; transition: opacity .6s; background: radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,.8) 100%); }
+.match.cine .vig { opacity: 1; }
+.match.cine .gl { filter: saturate(.7) contrast(1.08); }
+.match.cine .pad, .match.cine .lean, .match.cine .hud, .match.cine .feed { display: none; }
+.flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 12; }
+.flash.go { animation: flashA .45s ease-out; }
+@keyframes flashA { 0% { opacity: .9; } 100% { opacity: 0; } }
 .replay { position: absolute; left: 0; right: 0; top: 0; height: 9vh; z-index: 9; display: flex; align-items: center; justify-content: space-between; padding: 0 3vw; font-family: var(--display); font-weight: 900; font-style: italic; letter-spacing: .1em; color: var(--gold); }
 .replay[hidden] { display: none; }
 

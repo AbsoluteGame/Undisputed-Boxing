@@ -15,15 +15,20 @@ const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
 
 // ---- Active ragdoll skeleton -------------------------------------------------
-// 16 joints (particles) joined by fixed-length bones. Gravity, ground contact and bone
-// constraints are always on. "Muscles" pull each joint toward the animated pose; when a
-// fighter is hurt the muscles weaken, and when knocked out they switch off completely.
+// 16 joints (particles) joined by fixed-length bones, with gravity and floor contact.
+// Muscles pull each joint toward the animated pose but are deliberately soft, so the body
+// lags, sways and wobbles. A balance controller compares the real centre of mass with where
+// it should be: a hard hit knocks the body off its feet, and the fighter has to step back
+// and recover before attacking again. A knockout switches the muscles off in stages.
 const PN = ['P', 'HL', 'HR', 'C', 'N', 'H', 'SL', 'SR', 'EL', 'ER', 'WL', 'WR', 'KL', 'KR', 'AL', 'AR'];
 const I = {};
 PN.forEach((n, i) => { I[n] = i; });
 const PR = { P: 0.14, HL: 0.12, HR: 0.12, C: 0.2, N: 0.08, H: 0.13, SL: 0.1, SR: 0.1, EL: 0.06, ER: 0.06, WL: 0.08, WR: 0.08, KL: 0.08, KR: 0.08, AL: 0.06, AR: 0.06 };
-const PS = { P: 60, HL: 60, HR: 60, C: 60, N: 60, H: 22, SL: 60, SR: 60, EL: 42, ER: 42, WL: 45, WR: 45, KL: 48, KR: 48, AL: 70, AR: 70 };
+const PS = { P: 36, HL: 40, HR: 40, C: 28, N: 30, H: 10, SL: 34, SR: 34, EL: 26, ER: 26, WL: 30, WR: 30, KL: 40, KR: 40, AL: 55, AR: 55 };
 const IM = { P: 0.5, HL: 0.5, HR: 0.5, C: 0.4, N: 0.6, H: 1.2, SL: 0.5, SR: 0.5, EL: 1.2, ER: 1.2, WL: 1.4, WR: 1.4, KL: 1, KR: 1, AL: 0.8, AR: 0.8 };
+const GRP = { P: 'torso', HL: 'torso', HR: 'torso', C: 'torso', SL: 'torso', SR: 'torso', N: 'head', H: 'head', EL: 'arms', ER: 'arms', WL: 'arms', WR: 'arms', KL: 'legs', KR: 'legs', AL: 'legs', AR: 'legs' };
+const COM_W = { P: 3, C: 3, H: 1.2, N: 0.5, SL: 0.7, SR: 0.7, HL: 0.8, HR: 0.8 };
+const COM_IDS = Object.keys(COM_W).map(n => [I[n], COM_W[n]]);
 const REST = { P: [0, 0, 0], HL: [0.1, 0, 0], HR: [-0.1, 0, 0], C: [0, 0.49, 0], N: [0, 0.73, 0], SL: [0.28, 0.55, 0], SR: [-0.28, 0.55, 0] };
 const LINKS = [];
 (() => {
@@ -75,6 +80,13 @@ const taper = (mat, rStart, rEnd) => {
   o.scale.set(1.3, 1.01, 1.3);
   m.add(o);
   return m;
+};
+// Muscle bulge riding on a limb (y is a fraction of the limb length)
+const bulge = (limb, mat, len, rx, ry, y) => {
+  const m = new THREE.Mesh(SPH, mat);
+  m.scale.set(rx, ry / len, rx);
+  m.position.y = y;
+  limb.add(m);
 };
 
 function place(m, a, b) {
@@ -156,8 +168,11 @@ export class Fighter {
     this.tracked = false;
     this.kinematic = false;   // true = skip physics (used by the character preview)
     this.phys = false;
-    this.str = 1;             // muscle strength 0..1
-    this.limp = 0;
+    this.str = 1;             // overall muscle strength 0..1
+    this.limp = 0;            // temporary weakness after a hit
+    this.err = 0;             // balance error along the fight axis (m)
+    this.dT = 0;              // time since knockout
+    this.mus = { head: 1, torso: 1, arms: 1, legs: 1 };
     this.gpos = { l: new V3(), r: new V3() };
     this.gvel = { l: new V3(), r: new V3() };
 
@@ -168,7 +183,7 @@ export class Fighter {
     this.rollS = new Spring(110, 9);
     this.ft = { l: { x: 0.12, z: 0.32, y: 0, t: 1, from: 0, to: 0 }, r: { x: -0.22, z: -0.22, y: 0, t: 1, from: 0, to: 0 } };
 
-    this.P = PN.map(n => ({ x: new V3(), v: new V3(), pred: new V3(), tgt: new V3(), r: PR[n], s: PS[n], im: IM[n] }));
+    this.P = PN.map(n => ({ x: new V3(), v: new V3(), pred: new V3(), tgt: new V3(), r: PR[n], s: PS[n], im: IM[n], g: GRP[n], ps: 1 }));
     this.tl = PN.map(() => new V3());
     this.loc = PN.map(() => new V3());
     this.invM = new THREE.Matrix4();
@@ -176,14 +191,14 @@ export class Fighter {
     const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65, ...o });
     this.skinMat = std(skin);
     const gloveMat = std(accessories.includes('goldgloves') ? 0xe0ad45 : glove, { roughness: 0.4 });
-    const dark = std(0x15110e), white = std(0xf1f2ee), shortsMat = std(trunks);
+    const dark = std(0x15110e), white = std(0xf1f2ee), shortsMat = std(trunks), lipMat = std(0x5a2a2a);
 
     this.root = new THREE.Group();
     this.body = new THREE.Group();
     this.root.add(this.body);
     const B = this.body;
 
-    // Torso: V-taper barrel chest, pecs, deltoids, traps, neck, shorts
+    // Torso: V-taper barrel chest, ribcage, pecs, deltoids, traps, neck, shorts
     const T = this.torso = new THREE.Group();
     const barrelGeo = new THREE.CylinderGeometry(0.235, 0.17, 0.64, 18);
     const barrel = new THREE.Mesh(barrelGeo, this.skinMat);
@@ -193,6 +208,7 @@ export class Fighter {
     barrel.add(barrelInk);
     T.add(
       barrel,
+      blob(SPH, this.skinMat, 0.225, 0.19, 0.125, 0, 0.42, 0, 0),
       blob(SPH, this.skinMat, 0.125, 0.09, 0.075, 0.11, 0.44, 0.1, 0),
       blob(SPH, this.skinMat, 0.125, 0.09, 0.075, -0.11, 0.44, 0.1, 0),
       blob(SPH, this.skinMat, 0.095, 0.1, 0.095, 0.3, 0.47, 0),
@@ -217,15 +233,21 @@ export class Fighter {
       T.add(belt);
     }
 
-    // Head: skull, jaw, nose, eyes, ears, hair
+    // Head: skull, jaw, brow, eyes, nose, mouth, ears, hair
     const H = this.headG = new THREE.Group();
     H.position.y = 0.64;
     H.add(
       blob(SPH, this.skinMat, 0.115, 0.14, 0.125, 0, 0.14, 0.01),
       blob(SPH, this.skinMat, 0.09, 0.07, 0.1, 0, 0.06, 0.045),
-      blob(SPH, this.skinMat, 0.02, 0.025, 0.03, 0, 0.12, 0.135, 0),
-      blob(SPH, dark, 0.014, 0.014, 0.014, 0.045, 0.17, 0.12, 0),
-      blob(SPH, dark, 0.014, 0.014, 0.014, -0.045, 0.17, 0.12, 0),
+      blob(SPH, this.skinMat, 0.1, 0.03, 0.05, 0, 0.19, 0.095, 0),
+      blob(SPH, this.skinMat, 0.02, 0.03, 0.03, 0, 0.125, 0.135, 0),
+      blob(SPH, white, 0.018, 0.013, 0.01, 0.045, 0.17, 0.118, 0),
+      blob(SPH, white, 0.018, 0.013, 0.01, -0.045, 0.17, 0.118, 0),
+      blob(SPH, dark, 0.008, 0.008, 0.008, 0.045, 0.17, 0.126, 0),
+      blob(SPH, dark, 0.008, 0.008, 0.008, -0.045, 0.17, 0.126, 0),
+      blob(SPH, dark, 0.03, 0.007, 0.012, 0.045, 0.195, 0.115, 0),
+      blob(SPH, dark, 0.03, 0.007, 0.012, -0.045, 0.195, 0.115, 0),
+      blob(SPH, lipMat, 0.035, 0.007, 0.01, 0, 0.078, 0.126, 0),
       blob(SPH, this.skinMat, 0.02, 0.035, 0.025, 0.12, 0.14, 0, 0),
       blob(SPH, this.skinMat, 0.02, 0.035, 0.025, -0.12, 0.14, 0, 0)
     );
@@ -239,7 +261,7 @@ export class Fighter {
       hb.position.set(0, 0.2, 0.01);
       H.add(hb);
     }
-    if (accessories.includes('mouthguard')) H.add(blob(SPH, white, 0.04, 0.012, 0.02, 0, 0.07, 0.11, 0));
+    if (accessories.includes('mouthguard')) H.add(blob(SPH, white, 0.04, 0.012, 0.02, 0, 0.068, 0.118, 0));
     T.add(H);
     B.add(T);
 
@@ -248,6 +270,8 @@ export class Fighter {
 
     // Arms and gloves
     this.seg = { lu: taper(this.skinMat, 0.064, 0.054), lf: taper(this.skinMat, 0.054, 0.044), ru: taper(this.skinMat, 0.064, 0.054), rf: taper(this.skinMat, 0.054, 0.044) };
+    ['lu', 'ru'].forEach(k => bulge(this.seg[k], this.skinMat, 0.34, 0.07, 0.12, -0.1));
+    ['lf', 'rf'].forEach(k => bulge(this.seg[k], this.skinMat, 0.34, 0.054, 0.1, -0.15));
     this.elb = { l: blob(SPH, this.skinMat, 0.056, 0.056, 0.056, 0, 0, 0), r: blob(SPH, this.skinMat, 0.056, 0.056, 0.056, 0, 0, 0) };
     const makeGlove = () => {
       const g = new THREE.Group();
@@ -258,10 +282,17 @@ export class Fighter {
     this.glv = { l: makeGlove(), r: makeGlove() };
     this.gc = { l: pt(this.glv.l, 0, GC, 0), r: pt(this.glv.r, 0, GC, 0) };
 
-    // Legs
+    // Legs with quads, calves and boxing boots
     this.leg = { lu: taper(this.skinMat, 0.105, 0.075), lf: taper(this.skinMat, 0.075, 0.05), ru: taper(this.skinMat, 0.105, 0.075), rf: taper(this.skinMat, 0.075, 0.05) };
+    ['lu', 'ru'].forEach(k => bulge(this.leg[k], this.skinMat, 0.46, 0.105, 0.18, -0.12));
+    ['lf', 'rf'].forEach(k => bulge(this.leg[k], this.skinMat, 0.46, 0.075, 0.12, -0.2));
     this.knee = { l: blob(SPH, this.skinMat, 0.075, 0.075, 0.075, 0, 0, 0), r: blob(SPH, this.skinMat, 0.075, 0.075, 0.075, 0, 0, 0) };
-    this.foot = { l: blob(SPH, dark, 0.075, 0.05, 0.15, 0, 0, 0, 1.1), r: blob(SPH, dark, 0.075, 0.05, 0.15, 0, 0, 0, 1.1) };
+    const makeBoot = () => {
+      const g = new THREE.Group();
+      g.add(blob(SPH, dark, 0.08, 0.06, 0.17, 0, 0, 0, 1.1), blob(SPH, dark, 0.066, 0.075, 0.066, 0, 0.06, -0.03, 1.1));
+      return g;
+    };
+    this.foot = { l: makeBoot(), r: makeBoot() };
 
     [...Object.values(this.seg), ...Object.values(this.elb), ...Object.values(this.glv), ...Object.values(this.leg), ...Object.values(this.knee), ...Object.values(this.foot)].forEach(m => B.add(m));
 
@@ -277,38 +308,48 @@ export class Fighter {
     this.punch = { type, side, D: dur, t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
   }
 
-  // A real impact: shoves the joints away from the attacker and weakens the muscles for a moment
+  pelvisY() { return this.P[I.P].x.y; }
+
+  // A real impact: shoves the joints away from the attacker and weakens the muscles. The balance
+  // controller then decides whether the fighter has to take a step back to stay up.
   hurt(power) {
-    const k = Math.min(1.6, power / 10), dx = -this.dir, P = this.P;
-    P[I.H].v.x += dx * 2.6 * k; P[I.H].v.y += 0.6 * k; P[I.H].v.z += (Math.random() - 0.5) * 2.2 * k;
-    P[I.N].v.x += dx * 1.6 * k;
-    P[I.C].v.x += dx * 1.1 * k;
-    P[I.P].v.x += dx * 0.4 * k;
-    this.limp = Math.max(this.limp, clamp(power / 16, 0.15, 0.75));
+    const k = Math.min(1.6, power / 8), dx = -this.dir, P = this.P;
+    P[I.H].v.x += dx * 3.5 * k; P[I.H].v.y += 0.5 * k; P[I.H].v.z += (Math.random() - 0.5) * 3 * k;
+    P[I.N].v.x += dx * 2.5 * k;
+    P[I.C].v.x += dx * 2.2 * k;
+    P[I.SL].v.x += dx * 1.6 * k; P[I.SR].v.x += dx * 1.6 * k;
+    P[I.SL].v.z += (Math.random() - 0.5) * 2 * k; P[I.SR].v.z -= (Math.random() - 0.5) * 2 * k;
+    P[I.EL].v.x += dx * 1.5 * k; P[I.ER].v.x += dx * 1.5 * k;
+    P[I.P].v.x += dx * 0.9 * k;
+    this.limp = Math.max(this.limp, clamp(power / 12, 0.2, 0.85));
   }
 
-  // Knockout: the muscles switch off and the body collapses as a ragdoll
+  // Knockout: the lights go out from the head down. The legs hold for a moment, then buckle.
   startFall(power = 1) {
     if (this.down) return;
     this.down = true;
+    this.dT = 0;
+    this.limp = 0;
     this.blocking = false;
     this.punch = null;
     const dx = -this.dir, P = this.P;
-    P[I.H].v.x += dx * 4 * power; P[I.H].v.y += 1.5;
-    P[I.N].v.x += dx * 3 * power;
-    P[I.C].v.x += dx * 2.5 * power;
-    P[I.P].v.x += dx * 1.4 * power;
+    P[I.H].v.x += dx * 5 * power; P[I.H].v.y += 1.2;
+    P[I.N].v.x += dx * 3.5 * power;
+    P[I.C].v.x += dx * 2.6 * power;
+    P[I.P].v.x += dx * 1.6 * power; P[I.P].v.y += 0.8;
   }
 
   simulate(dt) {
-    const n = 3, h = dt / n, P = this.P, m = this.str;
-    const damp = 0.97 - 0.42 * m;
+    const n = 3, h = dt / n, P = this.P, mus = this.mus;
+    const avg = this.down ? (mus.head + mus.torso + mus.arms + mus.legs) / 4 : this.str;
+    const damp = 0.96 - 0.17 * avg;
+    for (const p of P) p.ps = this.str * mus[p.g];
     for (let s = 0; s < n; s++) {
       for (const p of P) {
         p.v.y -= 9.8 * h;
         p.v.multiplyScalar(damp);
         p.pred.copy(p.x).addScaledVector(p.v, h);
-        p.pred.lerp(p.tgt, 1 - Math.exp(-p.s * m * h));
+        p.pred.lerp(p.tgt, 1 - Math.exp(-p.s * p.ps * h));
       }
       for (let it = 0; it < 4; it++) {
         for (const [a, b, len] of LINKS) {
@@ -324,7 +365,7 @@ export class Fighter {
       for (const p of P) {
         if (p.pred.y < p.r) {
           p.pred.y = p.r;
-          if (m < 0.35) { p.pred.x += (p.x.x - p.pred.x) * 0.4; p.pred.z += (p.x.z - p.pred.z) * 0.4; }
+          if (p.ps < 0.35) { p.pred.x += (p.x.x - p.pred.x) * 0.4; p.pred.z += (p.x.z - p.pred.z) * 0.4; }
         }
         p.v.subVectors(p.pred, p.x).divideScalar(h);
         p.x.copy(p.pred);
@@ -382,16 +423,38 @@ export class Fighter {
     if (this.dashCd > 0) this.dashCd -= dt;
     this.stagger = Math.max(0, this.stagger - dt);
     this.limp = Math.max(0, this.limp - 2.2 * dt);
-    const strT = this.down ? 0 : 1 - this.limp;
-    this.str += (strT - this.str) * Math.min(1, dt * (this.down ? 10 : 14));
 
-    // Movement with momentum: speed builds up and bleeds off; impacts and lunges add real velocity
+    // Balance: compare the real centre of mass with where the muscles want it
+    let err = 0;
+    if (this.phys && !this.kinematic && !this.down) {
+      let cx = 0, tx = 0, mass = 0;
+      for (const [k, w] of COM_IDS) { cx += this.P[k].x.x * w; tx += this.P[k].tgt.x * w; mass += w; }
+      err = ((cx - tx) / mass) * this.dir + this.vx * this.dir * 0.05;
+    }
+    this.err += (err - this.err) * Math.min(1, dt * 20);
+    let catchV = 0;
+    if (!this.down && Math.abs(this.err) > 0.07) catchV = clamp(this.err * this.dir * 9, -3.5, 3.5);   // take a catching step
+    if (this.err < -0.09 || this.err > 0.22) this.stagger = Math.max(this.stagger, 0.22);            // off balance: cannot attack
+
+    const strT = this.down ? 1 : (1 - this.limp) * (0.7 + 0.3 * this.stamina / 100);
+    this.str += (strT - this.str) * Math.min(1, dt * 14);
+    if (this.down) {
+      this.dT += dt;
+      const t = this.dT, m = this.mus;
+      m.head = clamp(1 - t / 0.06, 0, 1);
+      m.arms = t < 0.08 ? 1 : clamp(1 - (t - 0.08) / 0.12, 0, 1);
+      m.torso = t < 0.1 ? 1 : clamp(1 - (t - 0.1) / 0.25, 0, 1);
+      m.legs = t < 0.25 ? 1 : clamp(1 - (t - 0.25) / 0.3, 0, 1);
+    }
+
+    // Movement with momentum: speed builds up and bleeds off; lunges and catching steps add real velocity
     const dz = (this.root.position.x - this.lastX) * this.dir;
     this.lastX = this.root.position.x;
     if (this.down) this.vx *= Math.exp(-3 * dt);
     else {
+      const want = this.desiredV + catchV;
       const rate = Math.abs(this.vx) > 2.6 ? 9 : 14;
-      this.vx += clamp(this.desiredV - this.vx, -rate * dt, rate * dt);
+      this.vx += clamp(want - this.vx, -rate * dt, rate * dt);
     }
     this.root.position.x += this.vx * dt;
     const fv = this.vx * this.dir;
@@ -403,7 +466,7 @@ export class Fighter {
     ['l', 'r'].forEach(h => { if (F[h].t >= 1) F[h].z -= dz; });
     if (!this.down && F.l.t >= 1 && F.r.t >= 1) {
       const el = Math.abs(F.l.z - ideal.l), er = Math.abs(F.r.z - ideal.r);
-      if (Math.max(el, er) > 0.3) {
+      if (Math.max(el, er) > (catchV !== 0 ? 0.18 : 0.3)) {
         const h = el > er ? 'l' : 'r';
         F[h].from = F[h].z;
         F[h].to = ideal[h] + Math.sign(fv) * 0.1;
@@ -472,7 +535,7 @@ export class Fighter {
       const hot = striking && p.side === side;
       hs.k = hot ? 900 : 260;
       hs.d = hot ? 50 : 26;
-      this.P[W].s = hot ? 130 : 45;
+      this.P[W].s = hot ? 95 : 30;
       hs.step(dt);
       const dirS = _p.subVectors(hs.p, tl[S]).normalize();
       const wrist = hs.p.clone().addScaledVector(dirS, -GC);
