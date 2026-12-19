@@ -6,8 +6,12 @@ import { mainMenu } from './screens/mainMenu.js';
 import { soloSetup } from './screens/soloSetup.js';
 import { versusIntro } from './screens/versusIntro.js';
 import { settingsScreen } from './screens/settingsScreen.js';
+import { trainingMenu } from './screens/trainingMenu.js';
 import { character } from './screens/character/hub.js';
 import { accessoriesScreen } from './screens/character/accessories.js';
+import { cratesScreen } from './screens/character/crates.js';
+import { achievementsScreen } from './screens/character/achievementsScreen.js';
+import { badgesScreen } from './screens/character/badgesScreen.js';
 
 // Any script error shows in a red box at the top of the screen, so problems can be reported exactly
 const showErr = msg => {
@@ -15,7 +19,7 @@ const showErr = msg => {
   if (!b) {
     b = document.createElement('pre');
     b.id = 'err';
-    b.style.cssText = 'position:fixed;left:0;top:0;right:0;max-height:40vh;overflow:auto;margin:0;padding:6px;background:rgba(120,0,0,.9);color:#fff;font:11px monospace;z-index:99;pointer-events:none;white-space:pre-wrap';
+    b.style.cssText = 'position:fixed;left:0;top:0;right:0;max-height:40vh;overflow:auto;margin:0;padding:6px;background:rgba(120,0,0,.9);color:#fff;font:11px monospace;z-index:999;pointer-events:none;white-space:pre-wrap';
     document.body.appendChild(b);
   }
   b.textContent += msg + '\n';
@@ -42,12 +46,15 @@ register('mainMenu', mainMenu);
 register('soloSetup', soloSetup);
 register('versusIntro', versusIntro);
 register('settings', settingsScreen);
+register('training', trainingMenu);
 register('character', character);
 register('accessories', accessoriesScreen);
+register('crates', cratesScreen);
+register('achievements', achievementsScreen);
+register('badges', badgesScreen);
 register('style', lazy('./screens/character/style.js', 'styleScreen'));
 register('skin', lazy('./screens/character/skin.js', 'skinScreen'));
 register('match', lazy('./screens/match.js', 'match'));
-// Not built yet: training
 
 document.addEventListener('pointerup', e => {
   sfx.unlock();

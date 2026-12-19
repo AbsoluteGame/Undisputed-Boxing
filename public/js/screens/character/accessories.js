@@ -1,41 +1,25 @@
-import { toast } from '../../core/stateMachine.js';
-import { shell } from '../../ui/common.js';
-import { profile, saveProfile } from '../../data/profile.js';
-import { ACCESSORIES } from '../../data/accessories.js';
+import { shell, segmented } from '../../ui/common.js';
+import { profile, toggleEquip } from '../../data/profile.js';
+import { ITEMS, RARITY, ORDER, SLOTS } from '../../data/items.js';
+import { itemSVG } from '../../ui/badge.js';
 
 export const accessoriesScreen = {
   enter(root) {
     const body = shell(root, 'Accessories', 'character');
-
-    const act = id => {
-      const a = ACCESSORIES.find(x => x.id === id);
-      if (profile.owned.includes(id)) {
-        if (profile.equipped.includes(id)) {
-          profile.equipped = profile.equipped.filter(x => x !== id);
-        } else {
-          profile.equipped = profile.equipped.filter(x => ACCESSORIES.find(y => y.id === x).slot !== a.slot);
-          profile.equipped.push(id);
-        }
-      } else if (profile.level < a.level) {
-        return toast('Reach level ' + a.level + ' to unlock');
-      } else if (profile.coins < a.price) {
-        return toast('Not enough coins');
-      } else {
-        profile.coins -= a.price;
-        profile.owned.push(id);
-      }
-      saveProfile();
-      draw();
-    };
-
-    const label = a => {
-      if (profile.owned.includes(a.id)) return profile.equipped.includes(a.id) ? 'Unequip' : 'Equip';
-      return profile.level < a.level ? 'Locked' : a.price + ' coins';
-    };
+    let slot = 'all';
+    const bar = segmented([['all', 'All'], ...SLOTS.map(s => [s, s[0].toUpperCase() + s.slice(1)])], slot, v => { slot = v; draw(); });
+    const holder = document.createElement('div');
+    holder.className = 'accgrid';
+    body.append(bar, holder);
 
     function draw() {
-      body.innerHTML = `<p class='coins-line'>${profile.coins} coins &middot; Level ${profile.level}</p><div class='grid'>${ACCESSORIES.map(a => `<div class='acc'><b>${a.name}</b><small>${a.slot} &middot; Level ${a.level}</small><button class='btn ${profile.equipped.includes(a.id) ? 'primary' : ''}' data-id='${a.id}'>${label(a)}</button></div>`).join('')}</div>`;
-      body.querySelectorAll('[data-id]').forEach(b => { b.onclick = () => act(b.dataset.id); });
+      const owned = ITEMS.filter(i => profile.owned.includes(i.id) && (slot === 'all' || i.slot === slot))
+        .sort((a, b) => ORDER.indexOf(b.rarity) - ORDER.indexOf(a.rarity));
+      holder.innerHTML = owned.length ? owned.map(i => {
+        const eq = profile.equipped.includes(i.id), r = RARITY[i.rarity];
+        return `<div class='icard r-${i.rarity}'>${itemSVG(i)}<b>${i.name}</b><small style='color:${r.color}'>${r.label} &middot; ${i.slot}</small><button class='btn ${eq ? 'primary' : ''}' data-id='${i.id}'>${eq ? 'Unequip' : 'Equip'}</button></div>`;
+      }).join('') : `<p class='empty'>Nothing here yet. Open crates or earn achievements to get items.</p>`;
+      holder.querySelectorAll('[data-id]').forEach(b => { b.onclick = () => { toggleEquip(b.dataset.id); draw(); }; });
     }
     draw();
   }
