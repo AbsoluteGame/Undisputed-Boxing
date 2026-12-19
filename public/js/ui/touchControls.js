@@ -55,6 +55,7 @@ export function mountControls(parent) {
     if (PUNCH[key]) input.onPunch(PUNCH[key]);
   });
 
+  // Dodges: LEAN BACK (Ali pull-back) and ROLL (Dempsey roll). Hold UP or DOWN on the left pad to weave side to side.
   const leanBtn = (cls, label, v) => {
     const b = document.createElement('div');
     b.className = 'lean ' + cls;
@@ -65,8 +66,8 @@ export function mountControls(parent) {
     b.onpointercancel = up;
     return b;
   };
-  const leanL = leanBtn('l', 'LEAN<br>LEFT', 1);
-  const leanR = leanBtn('r', 'LEAN<br>RIGHT', -1);
+  const leanL = leanBtn('l', 'LEAN<br>BACK', 1);
+  const leanR = leanBtn('r', 'ROLL', -1);
 
   // Push button, next to the left lean: shoves the opponent back to make space
   const pushBtn = document.createElement('div');

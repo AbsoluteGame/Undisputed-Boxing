@@ -156,7 +156,8 @@ export const match = {
       if (state !== 'fight' || f.down || f.stamina < c || f.stagger > 0.15) return false;
       if (f.punch && !f.punch.canNext) return false;
       f.stamina -= c;
-      f.startPunch(type, side, punchDuration(type, f));
+      // A clean dodge opens a counter window: the next punch is thrown faster, so it hits harder
+      f.startPunch(type, side, punchDuration(type, f) * (f.counter > 0 ? 0.8 : 1));
       f.blocking = false;
       sfx.whoosh();
       return true;
@@ -467,11 +468,19 @@ export const match = {
       if (fighting && !player.down) {
         const sl = player.punch || player.stagger > 0.15 ? 0.5 : 1;
         want = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 2.2 * (0.8 + player.stats.speed / 250) * sl * stam;
-        player.crouchT = controls.dir === 'down' ? 1 : 0;
-        player.leanT = controls.lean;
+        // LEAN BACK = Ali pull-back, ROLL = Dempsey roll. While either is held, UP / DOWN on the pad weave the body side to side.
+        const mode = controls.lean === 1 ? 'back' : controls.lean === -1 ? 'roll' : null;
+        player.dodge = mode;
+        if (mode) {
+          player.leanT = controls.dir === 'up' ? 1 : controls.dir === 'down' ? -1 : 0;
+          player.crouchT = mode === 'roll' ? 0.45 + 0.4 * (1 - Math.min(1, Math.abs(player.lean))) : 0.1;
+        } else {
+          player.leanT = 0;
+          player.crouchT = controls.dir === 'down' ? 1 : 0;
+        }
         player.blocking = controls.block && !player.punch;
       } else if (!player.down) {
-        player.crouchT = 0; player.leanT = 0; player.blocking = false;
+        player.crouchT = 0; player.leanT = 0; player.blocking = false; player.dodge = null;
       }
       if (fighting) bot.update(dt, tryPunch);
       else bot.vx = 0;
@@ -518,8 +527,11 @@ export const match = {
         if (lp) {
           att.lastPunch = null;
           if (state === 'fight' && !lp.hit && lp.minDist < 0.7) {
-            if (Math.abs(def.lean) > 0.4 || def.crouch > 0.4) popup(def === player ? 'L' : 'R', 'dodge');
-            else if (att === player) popup('L', 'miss');
+            if (Math.abs(def.lean) > 0.4 || def.crouch > 0.4 || def.back > 0.4) {
+              popup(def === player ? 'L' : 'R', 'dodge');
+              def.stamina = Math.min(100, def.stamina + 6);
+              def.counter = 1.2;
+            } else if (att === player) popup('L', 'miss');
           }
         }
       });

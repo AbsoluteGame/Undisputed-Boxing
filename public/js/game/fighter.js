@@ -11,6 +11,8 @@ const mix = (a, b, t) => a + (b - a) * t;
 const ARM = 0.34, LEG = 0.46, STANCE = -0.55, GC = 0.1, SUB = 1 / 120;
 const LUNGE = { jab: 0.5, cross: 1.3, hook: 1.0, uppercut: 0.8, overhand: 1.6 };
 const PUSHZ = { jab: 0.05, cross: 0.14, hook: 0.1, uppercut: 0.08, overhand: 0.16 };
+// [wind-up ends at, how far the body coils back, how far the glove is pulled back]. Hooks and overhands charge the longest.
+const WIND = { jab: [0.15, 0.3, 0.12], cross: [0.22, 0.45, 0.18], hook: [0.3, 0.6, 0.3], uppercut: [0.26, 0.5, 0.2], overhand: [0.3, 0.55, 0.28] };
 const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3(), _o = new V3(), _u = new V3();
 const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
@@ -116,30 +118,32 @@ function curve(type, side, u, f) {
   switch (type) {
     case 'jab': return { x: side * 0.1 + ox, y: 1.64 + oy, z: 0.3 + 0.6 * e, twist: -side * 0.3 };
     case 'cross': return { x: side * 0.03 + ox, y: 1.62 + oy, z: 0.24 + 0.68 * e, twist: -side * 0.9 };
-    case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.4 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.0 };
+    case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.4 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.05 };
     case 'uppercut': return { x: side * 0.1 + ox, y: 1.0 + 0.66 * e + oy, z: 0.3 + 0.36 * e, twist: -side * 0.55 };
     default: return { x: side * 0.45 * (1 - u) + ox, y: 1.98 - 0.4 * u + oy, z: 0.2 + 0.6 * e, twist: -side * 0.95 };
   }
 }
 
-// A punch: wind-up (pull back), strike, brief hold at full extension, then recover. Writes the glove target into out and returns the body twist.
+// A punch: the body charges up (coils back and drops), then releases fast, holds a beat at full
+// extension, and recovers. Writes the glove target into out and returns the body twist.
 function punchTarget(p, pr, rest, f, out) {
   const path = u => curve(p.type, p.side, u, f);
   const full = path(1);
+  const [W, load, pull] = WIND[p.type];
   let tw;
-  if (pr < 0.2) {
-    const t = smooth(pr / 0.2), w = path(0);
-    out.set(w.x, w.y - 0.03, w.z - 0.12).lerpVectors(rest, out, t);
-    tw = -0.3 * full.twist * t;
-  } else if (pr < 0.5) {
-    const u = smooth((pr - 0.2) / 0.3), c = path(u);
+  if (pr < W) {
+    const t = smooth(pr / W), w = path(0);
+    out.set(w.x + p.side * pull * 0.4, w.y - 0.03, w.z - pull).lerpVectors(rest, out, t);
+    tw = -load * full.twist * t;
+  } else if (pr < 0.52) {
+    const u = smooth((pr - W) / (0.52 - W)), c = path(u);
     out.set(c.x, c.y, c.z);
-    tw = mix(-0.3 * full.twist, c.twist * u, u);
-  } else if (pr < 0.58) {
+    tw = mix(-load * full.twist, c.twist * u, u);
+  } else if (pr < 0.6) {
     out.set(full.x, full.y, full.z);
     tw = full.twist;
   } else {
-    const t = smooth((pr - 0.58) / 0.42);
+    const t = smooth((pr - 0.6) / 0.4);
     out.set(full.x, full.y, full.z).lerp(rest, t);
     tw = full.twist * (1 - t);
   }
@@ -161,6 +165,9 @@ export class Fighter {
     this.stamina = 100;
     this.dir = 1;
     this.lean = 0; this.leanT = 0; this.crouch = 0; this.crouchT = 0;
+    this.dodge = null;        // 'back' = Ali pull-back, 'roll' = Dempsey roll, null = none
+    this.back = 0; this.roll = 0;
+    this.counter = 0;         // counter-punch window after a clean dodge
     this.stagger = 0; this.clock = 0; this.dashCd = 0;
     this.vx = 0; this.desiredV = 0; this.lastX = 0; this.started = false;
     this.blocking = false;
@@ -186,6 +193,8 @@ export class Fighter {
 
     this.leanS = new Spring(170, 20);
     this.crouchS = new Spring(150, 20);
+    this.dodgeBackS = new Spring(120, 16);
+    this.dodgeRollS = new Spring(120, 16);
     this.twistS = new Spring(190, 20);   // shoulders
     this.hipS = new Spring(300, 28);     // hips fire first
     this.pitchS = new Spring(110, 9);
@@ -347,7 +356,7 @@ export class Fighter {
   }
 
   startPunch(type, side, dur) {
-    this.punch = { type, side, D: dur, t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
+    this.punch = { type, side, D: dur, W: WIND[type][0], t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
   }
 
   pelvisY() { return this.P[I.P].x.y; }
@@ -364,8 +373,8 @@ export class Fighter {
     m.needsUpdate = true;
   }
 
-  // A real impact: shoves the joints away from the attacker and weakens the muscles. The balance
-  // controller then decides whether the fighter has to take a step back to stay up.
+  // A real impact: shoves the joints away from the attacker, wobbles the whole body and weakens
+  // the muscles. The balance controller then decides whether the fighter has to step back to stay up.
   hurt(power) {
     const k = Math.min(1.6, power / 8), dx = -this.dir, P = this.P;
     P[I.H].v.x += dx * 3.5 * k; P[I.H].v.y += 0.5 * k; P[I.H].v.z += (Math.random() - 0.5) * 3 * k;
@@ -375,6 +384,9 @@ export class Fighter {
     P[I.SL].v.z += (Math.random() - 0.5) * 2 * k; P[I.SR].v.z -= (Math.random() - 0.5) * 2 * k;
     P[I.EL].v.x += dx * 1.5 * k; P[I.ER].v.x += dx * 1.5 * k;
     P[I.P].v.x += dx * 0.9 * k;
+    this.pitchS.v -= 2.5 * k;
+    this.rollS.v += (Math.random() - 0.5) * 7 * k;
+    this.twistS.v += (Math.random() - 0.5) * 6 * k;
     this.limp = Math.max(this.limp, clamp(power / 12, 0.2, 0.85));
     this.brainK = Math.max(this.brainK, k);
   }
@@ -386,6 +398,7 @@ export class Fighter {
     this.dT = 0;
     this.rise = 1;
     this.limp = 0;
+    this.dodge = null;
     this.blocking = false;
     this.punch = null;
     const dx = -this.dir, P = this.P;
@@ -495,6 +508,7 @@ export class Fighter {
     this.stagger = Math.max(0, this.stagger - dt);
     this.limp = Math.max(0, this.limp - 2.2 * dt);
     this.grace = Math.max(0, this.grace - dt);
+    this.counter = Math.max(0, this.counter - dt);
     this.brainK *= Math.exp(-3 * dt);
     this.brain.position.set(Math.sin(this.clock * 34) * 0.014 * this.brainK, 0.2 + Math.sin(this.clock * 28) * 0.01 * this.brainK, 0);
 
@@ -561,10 +575,18 @@ export class Fighter {
     this.leanS.step(dt); this.crouchS.step(dt);
     this.lean = this.leanS.x;
     this.crouch = clamp(this.crouchS.x, -0.2, 1.2);
+    // Ali pull-back and Dempsey roll: body leans back, or ducks low and forward
+    this.dodgeBackS.t = this.dodge === 'back' ? 1 : 0;
+    this.dodgeRollS.t = this.dodge === 'roll' ? 1 : 0;
+    this.dodgeBackS.step(dt); this.dodgeRollS.step(dt);
+    this.back = clamp(this.dodgeBackS.x, -0.2, 1.2);
+    this.roll = clamp(this.dodgeRollS.x, -0.2, 1.2);
 
-    // Punch timeline: the whole body throws the punch - hips fire, shoulders follow, weight drives forward
+    // Punch timeline: the whole body throws the punch - it charges, hips fire, shoulders follow, weight drives forward
     const rest = this.blocking ? this.guard : this.rest;
     const targets = { l: poseHand(rest, 1, this), r: poseHand(rest, -1, this) };
+    targets.l.y -= 0.12 * this.back; targets.r.y -= 0.12 * this.back;       // hands drop when leaning back
+    targets.l.x -= 0.05 * this.roll; targets.r.x += 0.05 * this.roll;       // gloves tuck in during the roll
     let tw = 0, striking = false, dip = 0, drive = 0, pType = null;
     const p = this.punch;
     if (p) {
@@ -574,23 +596,24 @@ export class Fighter {
         this.lastPunch = p;
         this.punch = null;
       } else {
-        if (!p.lunged && pr >= 0.2) { p.lunged = true; this.vx += this.dir * LUNGE[p.type]; }
+        if (!p.lunged && pr >= p.W) { p.lunged = true; this.vx += this.dir * LUNGE[p.type]; }
         p.canNext = pr > 0.75;
         const h = p.side === 1 ? 'l' : 'r';
         tw = punchTarget(p, pr, targets[h].clone(), this, targets[h]);
         striking = true;
         pType = p.type;
-        drive = pr < 0.2 ? -0.3 * smooth(pr / 0.2) : pr < 0.58 ? mix(-0.3, 1, smooth((pr - 0.2) / 0.3)) : Math.max(0, 1 - smooth((pr - 0.58) / 0.42));
+        drive = pr < p.W ? -0.3 * smooth(pr / p.W) : pr < 0.6 ? mix(-0.3, 1, smooth((pr - p.W) / (0.52 - p.W))) : Math.max(0, 1 - smooth((pr - 0.6) / 0.4));
         if (p.type === 'uppercut') dip = Math.sin(pr * Math.PI) * 0.1;
+        else if (p.type === 'hook' || p.type === 'overhand') dip = 0.08 * (pr < p.W ? smooth(pr / p.W) : Math.max(0, 1 - (pr - p.W) / 0.15));
       }
     }
 
     this.twistS.t = tw; this.twistS.step(dt);
     this.hipS.t = tw * 0.55; this.hipS.step(dt);
     const lunge = striking && pType !== 'jab' ? Math.max(0, drive) * 0.18 : 0;
-    this.pitchS.t = (this.down ? 0 : clamp(fv * 0.035, -0.12, 0.15)) + lunge; this.pitchS.step(dt);
+    this.pitchS.t = (this.down ? 0 : clamp(fv * 0.035, -0.12, 0.15)) + lunge - 0.55 * this.back + 0.5 * this.roll; this.pitchS.step(dt);
     this.rollS.t = 0; this.rollS.step(dt);
-    const pz = striking ? drive * PUSHZ[pType] : 0;
+    const pz = (striking ? drive * PUSHZ[pType] : 0) - 0.12 * this.back + 0.1 * this.roll;
 
     // Animated pose = the targets the muscles pull toward
     const bounce = this.down ? 0 : Math.sin(this.clock * 7) * 0.012;

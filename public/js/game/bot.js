@@ -10,6 +10,7 @@ export class Bot {
     this.blockT = 0;
     this.leanT = 0;
     this.leanDir = 1;
+    this.mode = 'back';
     this.saw = false;
   }
 
@@ -24,13 +25,25 @@ export class Bot {
       this.saw = true;
       const r = Math.random(), blockChance = this.s.defense / 140;
       if (r < blockChance) this.blockT = 0.55;
-      else if (r < blockChance + 0.25) { this.leanT = 0.4; this.leanDir = Math.random() < 0.5 ? 1 : -1; }
+      else if (r < blockChance + 0.25) {
+        // Ali-style evasion: lean back, or roll under with a weave
+        this.leanT = 0.45;
+        this.mode = Math.random() < 0.5 ? 'back' : 'roll';
+        this.leanDir = Math.random() < 0.5 ? 1 : -1;
+      }
     }
     if (!t.punch) this.saw = false;
 
     f.blocking = this.blockT > 0 && !f.punch;
-    f.leanT = this.leanT > 0 ? this.leanDir : 0;
-    f.crouchT = 0;
+    if (this.leanT > 0 && !f.down) {
+      f.dodge = this.mode;
+      f.leanT = this.leanDir;
+      f.crouchT = this.mode === 'roll' ? 0.55 : 0.1;
+    } else {
+      f.dodge = null;
+      f.leanT = 0;
+      f.crouchT = 0;
+    }
 
     const gap = dist - 1.0;
     this.vx = f.stagger > 0 || f.down ? 0 : (gap > 0.15 ? toward : gap < -0.15 ? -toward * 0.7 : 0) * (1.1 + this.s.speed / 120) * st;
