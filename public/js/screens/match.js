@@ -21,6 +21,7 @@ const SPARK = { spread: 3, up: 2.5, dx: 0, dy: 0.5, dz: 0, life: 0.5, size: 0.03
 const SWEAT = { spread: 2.5, up: 1.5, dx: 0, dy: 0.3, dz: 0, life: 0.9, size: 0.018, color: 0xa8d8ff, blood: false };
 const SPIT = { spread: 1, up: 0.6, dx: 2.5, dy: 0.2, dz: 0, life: 0.9, size: 0.024, color: 0xf4f1d8, blood: false };
 const BLOOD = { spread: 2.5, up: 2, dx: 1.5, dy: 0.3, dz: 0, life: 1.1, size: 0.022, color: 0xb00d0d, blood: true };
+const SHARD = { spread: 3.5, up: 2.5, dx: 0, dy: 0.5, dz: 0, life: 1.0, size: 0.022, color: 0xf2efe6, blood: false };
 
 let raf, world, controls, timers = [], keyHandler = null;
 
@@ -72,9 +73,9 @@ export const match = {
     const V3 = THREE.Vector3;
     const camTarget = new V3(0, 1.6, 4.6), headV = new V3(), look = new V3(0, 1.2, 0), _v = new V3(), hitV = new V3(), pelV = new V3();
 
-    // ---- Effects: sparks, sweat, spit, blood and blood stains on the canvas ----
+    // ---- Effects: sparks, sweat, spit, blood, bone shards and blood stains on the canvas ----
     const fx = [];
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < 110; i++) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
       m.visible = false;
       m.userData = { v: new V3(), life: 0, max: 1, blood: false };
@@ -124,6 +125,18 @@ export const match = {
           u.life = 0;
         }
         if (u.life <= 0 || s.position.y < -0.2) { u.life = 0; s.visible = false; }
+      }
+    };
+
+    // Blood splattering across the screen, then slowly fading
+    const splat = n => {
+      for (let i = 0; i < n; i++) {
+        const d = document.createElement('div');
+        const s = 12 + Math.random() * 26, r = () => 40 + Math.random() * 20;
+        d.style.cssText = `position:absolute;left:${Math.random() * 90}%;top:${Math.random() * 80}%;width:${s}vh;height:${s * (0.7 + Math.random() * 0.6)}vh;background:radial-gradient(ellipse at center,rgba(150,0,0,.92) 0%,rgba(110,0,0,.85) 45%,rgba(110,0,0,0) 72%);border-radius:${r()}% ${r()}% ${r()}% ${r()}%;transform:rotate(${Math.random() * 360}deg);pointer-events:none;z-index:11;transition:opacity 2.2s ease-in 1.2s;opacity:1`;
+        el.appendChild(d);
+        requestAnimationFrame(() => requestAnimationFrame(() => { d.style.opacity = '0'; }));
+        timers.push(setTimeout(() => d.remove(), 3700));
       }
     };
 
@@ -232,15 +245,16 @@ export const match = {
         if (r.kind === 'critical' || r.down || r.ko) emit(hitV, 4, { ...SPIT, dx: a * 2.5 });
         if (r.kind === 'critical' || def.headDmg > (def.cutN + 1) * 12) { def.addCut(); emit(hitV, 8, { ...BLOOD, dx: a * 1.5 }); }
       }
+      if (r.kind === 'critical') splat(2);
       shake = def === player ? 1.4 : 0.9;
       hitStop = r.kind === 'critical' ? 0.08 : 0.04;
       fovKick = r.kind === 'critical' ? 3 : 1.2;
       if (r.ko || r.down) def.startFall(clamp(r.power / 10, 0.6, 2));
-      const big = r.ko || r.down || (r.kind === 'critical' && c.region === 'head' && simT - lastCut > 10);
+      const big = r.ko || r.down || (r.kind === 'critical' && c.region === 'head' && simT - lastCut > 6);
       if (big) startCut(att, def, r);
     }
 
-    // ---- Hit cutscene: slow replay of the glove going in, then slow motion with an X-ray of the head ----
+    // ---- Hit cutscene: slow replay of the glove going in, then slow motion with an X-ray, a cracking skull and blood ----
     function startCut(att, def, r) {
       state = 'cutA';
       impactT = simT;
@@ -281,6 +295,7 @@ export const match = {
       cutScale = 0.12;
       [player, foe].forEach(f => { f.root.updateMatrixWorld(true); f.render(); });
       cutd.def.setXray(true);
+      cutd.def.setCrack(0);
       el.classList.add('xray');
       $('xr').hidden = false;
       $('xrTxt').textContent = 'CONSCIOUSNESS 100%';
@@ -289,10 +304,13 @@ export const match = {
       const a = cutd.att.dir;
       emit(hitV, 10, { ...SPIT, dx: a * 3 });
       emit(hitV, 14, { ...SWEAT, dx: a * 2 });
-      if (cutd.def.cutN > 0) emit(hitV, 10, { ...BLOOD, dx: a * 2 });
+      emit(hitV, 16, { ...SHARD, dx: a * 2 });
+      emit(hitV, 22, { ...BLOOD, spread: 4, dx: a * 2.5 });
+      splat(6);
       flash();
       sfx.crunch();
-      shake = 2;
+      sfx.bone();
+      shake = 2.5;
     }
 
     function skipCut() {
@@ -319,10 +337,10 @@ export const match = {
       }
     }
 
-    // ---- Knockdown: mash WAKE UP before the count runs out. Harder hits make it a closer call. ----
+    // ---- Knockdown: mash WAKE UP before the count runs out. Harder hits make it a closer call (but it is fair). ----
     function beginDown(att, def, r) {
       const d = clamp(r.power / 22, 0.35, 1.5);
-      downInfo = { f: def, att, d, N: Math.round(14 + 22 * d), T: 8 - 2.5 * d, time: 0, bar: 0, rate: 3 + 4 * (bd.stats.stamina / 100) };
+      downInfo = { f: def, att, d, N: Math.round(10 + 12 * d), T: 10 - 2 * d, time: 0, bar: 0, rate: 3 + 4 * (bd.stats.stamina / 100) };
       state = 'down';
       el.classList.remove('cine');
       $('replay').hidden = true;
@@ -493,7 +511,7 @@ export const match = {
         const di = downInfo;
         di.time += dt;
         if (di.f === foe) di.bar += di.rate * dt / di.N * (0.7 + Math.random() * 0.6);
-        di.bar = Math.max(0, di.bar - 0.15 * di.d * dt);
+        di.bar = Math.max(0, di.bar - 0.05 * di.d * dt);
         const away = Math.abs(di.att.root.position.x - di.f.root.position.x);
         di.att.desiredV = away < 2.4 ? -di.att.dir * 1.6 : 0;
         di.f.desiredV = 0;
@@ -564,8 +582,9 @@ export const match = {
         cutd.b += dt;
         cutScale = cutd.b < 1.0 ? 0.12 : Math.min(0.5, 0.12 + (cutd.b - 1.0) * 0.5);
         const v = mix(100, cutd.cons, smooth(cutd.b / 0.9));
+        cutd.def.setCrack(smooth(cutd.b / 0.5));
         $('xrBar').style.width = v + '%';
-        $('xrTxt').textContent = 'CONSCIOUSNESS ' + Math.round(v) + '%';
+        $('xrTxt').innerHTML = 'CONSCIOUSNESS ' + Math.round(v) + '%' + (cutd.b > 0.5 ? '<br>SKULL FRACTURE' : '');
       }
 
       const m = Math.floor(remaining / 60), s = Math.floor(remaining % 60);
@@ -639,7 +658,7 @@ export const match = {
       } catch (err) {
         if (!failed) { failed = true; (window.__err || console.error)('match: ' + (err && err.stack ? err.stack : err)); }
       }
-      world.renderer.render(world.scene, cam);
+      world.render();
     };
     raf = requestAnimationFrame(tick);
   },
