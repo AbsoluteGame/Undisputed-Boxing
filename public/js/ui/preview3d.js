@@ -40,7 +40,7 @@ export function mountPreview(container, showGuard) {
     last = t;
     f.root.rotation.y += dt * 0.7;
     f.guard = profile.guard;
-    f.skinMat.color.set(profile.skin);
+    f.setSkin(profile.skin);
     f.update(dt);
     renderer.render(scene, cam);
   };

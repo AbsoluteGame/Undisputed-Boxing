@@ -3,16 +3,23 @@ import { GUARD_PRESETS, clonePose } from '../data/guardStyles.js';
 
 const V3 = THREE.Vector3;
 const UP = new V3(0, 1, 0);
-const SPH = new THREE.SphereGeometry(1, 16, 12);
+const SPH = new THREE.SphereGeometry(1, 24, 16);
 const INK = new THREE.MeshBasicMaterial({ color: 0x050505, side: THREE.BackSide });
 const clamp = THREE.MathUtils.clamp;
 const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 const mix = (a, b, t) => a + (b - a) * t;
 const ARM = 0.34, LEG = 0.46, STANCE = -0.55, GC = 0.1, SUB = 1 / 120;
-const LUNGE = { jab: 0.5, cross: 1.3, hook: 1.0, uppercut: 0.8, overhand: 1.6 };
-const PUSHZ = { jab: 0.05, cross: 0.14, hook: 0.1, uppercut: 0.08, overhand: 0.16 };
-// [wind-up ends at, how far the body coils back, how far the glove is pulled back]. Hooks and overhands charge the longest.
-const WIND = { jab: [0.15, 0.3, 0.12], cross: [0.22, 0.45, 0.18], hook: [0.3, 0.6, 0.3], uppercut: [0.26, 0.5, 0.2], overhand: [0.3, 0.55, 0.28] };
+const LUNGE = { jab: 1.0, cross: 1.3, hook: 1.0, uppercut: 0.8, overhand: 1.6 };
+const PUSHZ = { jab: 0.12, cross: 0.14, hook: 0.1, uppercut: 0.08, overhand: 0.16 };
+// [wind-up ends, body coils back by, glove pulled back by, strike ends, hold ends]
+// Jabs snap out fast and stay out a beat. Hooks and overhands charge the longest.
+const WIND = {
+  jab: [0.12, 0.35, 0.1, 0.44, 0.68],
+  cross: [0.22, 0.45, 0.18, 0.52, 0.62],
+  hook: [0.3, 0.6, 0.3, 0.52, 0.6],
+  uppercut: [0.26, 0.5, 0.2, 0.52, 0.6],
+  overhand: [0.38, 0.7, 0.36, 0.54, 0.62]
+};
 const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3(), _o = new V3(), _u = new V3();
 const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
@@ -47,6 +54,8 @@ const LINKS = [];
   [['N', 'H', 0.1404], ['SL', 'EL', ARM], ['EL', 'WL', ARM], ['SR', 'ER', ARM], ['ER', 'WR', ARM], ['HL', 'KL', LEG], ['KL', 'AL', LEG], ['HR', 'KR', LEG], ['KR', 'AR', LEG]]
     .forEach(([a, b, l]) => LINKS.push([I[a], I[b], l]));
 })();
+// Minimum distances: the head can never fold into the chest or shoulders
+const MINL = [[I.H, I.C, 0.32], [I.H, I.SL, 0.25], [I.H, I.SR, 0.25]];
 
 // Damped springs drive the animation targets (weight shift, twist, lean)
 class Spring {
@@ -77,7 +86,7 @@ const blob = (geo, mat, sx, sy, sz, x, y, z, ink = 1.12) => {
   return m;
 };
 const taper = (mat, rStart, rEnd) => {
-  const g = new THREE.CylinderGeometry(rEnd, rStart, 1, 12);
+  const g = new THREE.CylinderGeometry(rEnd, rStart, 1, 16);
   const m = new THREE.Mesh(g, mat);
   const o = new THREE.Mesh(g, INK);
   o.scale.set(1.3, 1.01, 1.3);
@@ -91,6 +100,34 @@ const bulge = (limb, mat, len, rx, ry, y) => {
   m.position.y = y;
   limb.add(m);
 };
+
+// Muscle definition painted on the torso: pec lines, abs, ribs, collarbones (multiplies the skin colour)
+let TORSO_TEX = null;
+function torsoTex() {
+  if (TORSO_TEX) return TORSO_TEX;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = 'rgba(80,45,35,0.5)';
+  g.lineWidth = 3;
+  g.lineCap = 'round';
+  const line = (x1, y1, cx, cy, x2, y2) => { g.beginPath(); g.moveTo(x1, y1); g.quadraticCurveTo(cx, cy, x2, y2); g.stroke(); };
+  line(128, 78, 128, 150, 128, 232);                       // centre line
+  for (let i = 0; i < 4; i++) { const y = 128 + i * 26; line(100, y, 128, y + 7, 156, y); }   // abs
+  line(96, 112, 112, 124, 126, 108);                       // pec undersides
+  line(160, 112, 144, 124, 130, 108);
+  for (let i = 0; i < 3; i++) { line(84, 150 + i * 18, 92, 156 + i * 18, 100, 160 + i * 18); line(172, 150 + i * 18, 164, 156 + i * 18, 156, 160 + i * 18); }   // ribs
+  line(100, 62, 114, 58, 126, 64);                         // collarbones
+  line(156, 62, 142, 58, 130, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.offset.x = 0.5;   // the front of the chest sits at the centre of the texture
+  TORSO_TEX = t;
+  return t;
+}
 
 function place(m, a, b) {
   _d.subVectors(b, a);
@@ -116,7 +153,7 @@ function bend(s, t, l1, l2, pole) {
 function curve(type, side, u, f) {
   const e = 1 - (1 - u) * (1 - u), ox = f.lean * 0.3, oy = -f.crouch * 0.3;
   switch (type) {
-    case 'jab': return { x: side * 0.1 + ox, y: 1.64 + oy, z: 0.3 + 0.6 * e, twist: -side * 0.3 };
+    case 'jab': return { x: side * 0.1 + ox, y: 1.64 + oy, z: 0.3 + 0.6 * e, twist: -side * 0.45 };
     case 'cross': return { x: side * 0.03 + ox, y: 1.62 + oy, z: 0.24 + 0.68 * e, twist: -side * 0.9 };
     case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.4 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.05 };
     case 'uppercut': return { x: side * 0.1 + ox, y: 1.0 + 0.66 * e + oy, z: 0.3 + 0.36 * e, twist: -side * 0.55 };
@@ -129,21 +166,21 @@ function curve(type, side, u, f) {
 function punchTarget(p, pr, rest, f, out) {
   const path = u => curve(p.type, p.side, u, f);
   const full = path(1);
-  const [W, load, pull] = WIND[p.type];
+  const [W, load, pull, E, Hh] = WIND[p.type];
   let tw;
   if (pr < W) {
     const t = smooth(pr / W), w = path(0);
     out.set(w.x + p.side * pull * 0.4, w.y - 0.03, w.z - pull).lerpVectors(rest, out, t);
     tw = -load * full.twist * t;
-  } else if (pr < 0.52) {
-    const u = smooth((pr - W) / (0.52 - W)), c = path(u);
+  } else if (pr < E) {
+    const u = smooth((pr - W) / (E - W)), c = path(u);
     out.set(c.x, c.y, c.z);
     tw = mix(-load * full.twist, c.twist * u, u);
-  } else if (pr < 0.6) {
+  } else if (pr < Hh) {
     out.set(full.x, full.y, full.z);
     tw = full.twist;
   } else {
-    const t = smooth((pr - 0.6) / 0.4);
+    const t = smooth((pr - Hh) / (1 - Hh));
     out.set(full.x, full.y, full.z).lerp(rest, t);
     tw = full.twist * (1 - t);
   }
@@ -206,20 +243,21 @@ export class Fighter {
     this.loc = PN.map(() => new V3());
     this.invM = new THREE.Matrix4();
 
-    const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.65, ...o });
-    this.skinMat = std(skin);
-    const gloveMat = std(accessories.includes('goldgloves') ? 0xe0ad45 : glove, { roughness: 0.4 });
-    const dark = std(0x15110e), white = std(0xf1f2ee), shortsMat = std(trunks), lipMat = std(0x5a2a2a);
+    const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, ...o });
+    this.skinMat = std(skin, { roughness: 0.48 });
+    this.torsoMat = std(skin, { roughness: 0.48, map: torsoTex() });
+    const gloveMat = std(accessories.includes('goldgloves') ? 0xe0ad45 : glove, { roughness: 0.32, metalness: 0.05 });
+    const dark = std(0x15110e), white = std(0xf1f2ee), shortsMat = std(trunks, { roughness: 0.4 }), lipMat = std(0x5a2a2a);
 
     this.root = new THREE.Group();
     this.body = new THREE.Group();
     this.root.add(this.body);
     const B = this.body;
 
-    // Torso: V-taper barrel chest, ribcage, pecs, deltoids, traps, neck, shorts
+    // Torso: V-taper barrel chest with painted muscle definition, pecs, deltoids, traps, neck, shorts
     const T = this.torso = new THREE.Group();
-    const barrelGeo = new THREE.CylinderGeometry(0.235, 0.17, 0.64, 18);
-    const barrel = new THREE.Mesh(barrelGeo, this.skinMat);
+    const barrelGeo = new THREE.CylinderGeometry(0.235, 0.17, 0.64, 28);
+    const barrel = new THREE.Mesh(barrelGeo, this.torsoMat);
     barrel.scale.z = 0.62; barrel.position.y = 0.3;
     const barrelInk = new THREE.Mesh(barrelGeo, INK);
     barrelInk.scale.set(1.07, 1.02, 1.07);
@@ -234,19 +272,19 @@ export class Fighter {
       blob(SPH, this.skinMat, 0.11, 0.05, 0.07, 0.1, 0.6, -0.02, 0),
       blob(SPH, this.skinMat, 0.11, 0.05, 0.07, -0.1, 0.6, -0.02, 0)
     );
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.14, 10), this.skinMat);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.14, 12), this.skinMat);
     neck.position.y = 0.6;
-    const shortsGeo = new THREE.CylinderGeometry(0.2, 0.23, 0.28, 14);
+    const shortsGeo = new THREE.CylinderGeometry(0.2, 0.23, 0.28, 20);
     const shorts = new THREE.Mesh(shortsGeo, shortsMat);
     shorts.scale.z = 0.8; shorts.position.y = -0.05;
     const sInk = new THREE.Mesh(shortsGeo, INK);
     sInk.scale.set(1.08, 1.04, 1.08);
     shorts.add(sInk);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.205, 0.05, 14), white);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.205, 0.05, 20), white);
     band.scale.z = 0.8; band.position.y = 0.09;
     T.add(neck, shorts, band);
     if (accessories.includes('belt')) {
-      const belt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.07, 0.3), std(0xe0ad45, { metalness: 0.6, roughness: 0.3 }));
+      const belt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.07, 0.3), std(0xe0ad45, { metalness: 0.7, roughness: 0.25 }));
       belt.position.y = 0.11;
       T.add(belt);
     }
@@ -269,12 +307,12 @@ export class Fighter {
       blob(SPH, this.skinMat, 0.02, 0.035, 0.025, 0.12, 0.14, 0, 0),
       blob(SPH, this.skinMat, 0.02, 0.035, 0.025, -0.12, 0.14, 0, 0)
     );
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark);
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), dark);
     hair.scale.set(0.122, 0.15, 0.135);
     hair.position.set(0, 0.15, 0.005);
     H.add(hair);
     if (accessories.includes('headband')) {
-      const hb = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.018, 6, 16), white);
+      const hb = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.018, 8, 20), white);
       hb.rotation.x = Math.PI / 2;
       hb.position.set(0, 0.2, 0.01);
       H.add(hb);
@@ -306,6 +344,17 @@ export class Fighter {
     for (let i = -2; i <= 2; i++) xr.add(blob(SPH, bone, 0.008, 0.01, 0.006, i * 0.014, 0.062, 0.108, 0));
     this.brain = blob(SPH, brainMat, 0.082, 0.062, 0.088, 0, 0.2, 0, 0);
     xr.add(this.brain);
+    // Fracture lines that spread across the skull on a critical hit
+    const crackG = this.crackG = new THREE.Group();
+    crackG.visible = false;
+    crackG.position.set(0.03, 0.2, 0.1);
+    [[0, 0.07], [0.9, 0.06], [-0.8, 0.07], [1.9, 0.05], [-1.9, 0.05], [2.6, 0.045]].forEach(([rz, len]) => {
+      const cr = new THREE.Mesh(new THREE.BoxGeometry(0.005, len, 0.005), boneDark);
+      cr.rotation.z = rz;
+      cr.position.set(Math.sin(rz) * -len * 0.5, Math.cos(rz) * len * 0.5, 0);
+      crackG.add(cr);
+    });
+    xr.add(crackG);
     H.add(xr);
     const xrT = this.xrayT = new THREE.Group();
     xrT.visible = false;
@@ -327,7 +376,10 @@ export class Fighter {
     const makeGlove = () => {
       const g = new THREE.Group();
       g.add(blob(SPH, gloveMat, 0.115, 0.14, 0.13, 0, 0.1, 0, 1.1), blob(SPH, gloveMat, 0.045, 0.075, 0.055, 0, 0.07, 0.1, 0));
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.078, 0.09, 10), white));
+      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.078, 0.09, 14), white));
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.01, 6, 16), white);
+      strap.rotation.x = Math.PI / 2; strap.position.y = 0.06;
+      g.add(strap);
       return g;
     };
     this.glv = { l: makeGlove(), r: makeGlove() };
@@ -347,30 +399,38 @@ export class Fighter {
 
     [...Object.values(this.seg), ...Object.values(this.elb), ...Object.values(this.glv), ...Object.values(this.leg), ...Object.values(this.knee), ...Object.values(this.foot)].forEach(m => B.add(m));
 
-    this.shadow = new THREE.Mesh(new THREE.CircleGeometry(0.5, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+    this.shadow = new THREE.Mesh(new THREE.CircleGeometry(0.5, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }));
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.position.y = 0.015;
     this.root.add(this.shadow);
+    this.root.traverse(o => { if (o.isMesh && o.material !== INK && o !== this.shadow) o.castShadow = true; });
 
     this.handS = { l: new VSpring(260, 26, poseHand(this.rest, 1, this)), r: new VSpring(260, 26, poseHand(this.rest, -1, this)) };
   }
 
   startPunch(type, side, dur) {
-    this.punch = { type, side, D: dur, W: WIND[type][0], t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
+    const w = WIND[type];
+    this.punch = { type, side, D: dur, W: w[0], E: w[3], H: w[4], t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
   }
 
   pelvisY() { return this.P[I.P].x.y; }
 
   addCut() { if (this.cutN < this.cuts.length) this.cuts[this.cutN++].visible = true; }
 
+  setSkin(c) { this.skinMat.color.set(c); this.torsoMat.color.set(c); }
+
+  setCrack(k) { this.crackG.visible = k > 0.01; this.crackG.scale.setScalar(Math.max(0.01, k)); }
+
   setXray(on) {
     this.xray.visible = on;
     this.xrayT.visible = on;
-    const m = this.skinMat;
-    m.transparent = on;
-    m.opacity = on ? 0.2 : 1;
-    m.depthWrite = !on;
-    m.needsUpdate = true;
+    [this.skinMat, this.torsoMat].forEach(m => {
+      m.transparent = on;
+      m.opacity = on ? 0.2 : 1;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    });
+    if (!on) this.setCrack(0);
   }
 
   // A real impact: shoves the joints away from the attacker, wobbles the whole body and weakens
@@ -391,7 +451,8 @@ export class Fighter {
     this.brainK = Math.max(this.brainK, k);
   }
 
-  // Knockdown / knockout: the lights go out from the head down. The legs hold for a moment, then buckle.
+  // Knockdown / knockout: the punch's force goes into the head first, the chest and hips follow it
+  // back, the muscles drop out from the head down, and the knees buckle as the body topples.
   startFall(power = 1) {
     if (this.down) return;
     this.down = true;
@@ -402,10 +463,12 @@ export class Fighter {
     this.blocking = false;
     this.punch = null;
     const dx = -this.dir, P = this.P;
-    P[I.H].v.x += dx * 5 * power; P[I.H].v.y += 1.2;
-    P[I.N].v.x += dx * 3.5 * power;
-    P[I.C].v.x += dx * 2.6 * power;
-    P[I.P].v.x += dx * 1.6 * power; P[I.P].v.y += 0.8;
+    P[I.H].v.x += dx * 6 * power; P[I.H].v.y += 1.5;
+    P[I.N].v.x += dx * 4.5 * power;
+    P[I.C].v.x += dx * 3.5 * power;
+    P[I.SL].v.x += dx * 3 * power; P[I.SR].v.x += dx * 3 * power;
+    P[I.EL].v.x += dx * 2.5 * power; P[I.ER].v.x += dx * 2.5 * power;
+    P[I.P].v.x += dx * 2.2 * power; P[I.P].v.y += 1.0;
   }
 
   // Wake up: the muscles come back gradually and pull the body off the canvas
@@ -442,6 +505,15 @@ export class Fighter {
           const dist = _d.length();
           if (dist < 1e-6) continue;
           const diff = (dist - len) / dist, w = A.im + B.im;
+          A.pred.addScaledVector(_d, diff * A.im / w);
+          B.pred.addScaledVector(_d, -diff * B.im / w);
+        }
+        for (const [a, b, mn] of MINL) {
+          const A = P[a], B = P[b];
+          _d.subVectors(B.pred, A.pred);
+          const dist = _d.length();
+          if (dist >= mn || dist < 1e-6) continue;
+          const diff = (dist - mn) / dist, w = A.im + B.im;
           A.pred.addScaledVector(_d, diff * A.im / w);
           B.pred.addScaledVector(_d, -diff * B.im / w);
         }
@@ -529,10 +601,10 @@ export class Fighter {
     if (this.down) {
       this.dT += dt;
       const t = this.dT, m = this.mus;
-      m.head = clamp(1 - t / 0.06, 0, 1);
-      m.arms = t < 0.08 ? 1 : clamp(1 - (t - 0.08) / 0.12, 0, 1);
-      m.torso = t < 0.1 ? 1 : clamp(1 - (t - 0.1) / 0.25, 0, 1);
-      m.legs = t < 0.25 ? 1 : clamp(1 - (t - 0.25) / 0.3, 0, 1);
+      m.head = clamp(1 - t / 0.05, 0, 1);
+      m.arms = t < 0.05 ? 1 : clamp(1 - (t - 0.05) / 0.1, 0, 1);
+      m.torso = t < 0.04 ? 1 : clamp(1 - (t - 0.04) / 0.2, 0, 1);
+      m.legs = t < 0.12 ? 1 : clamp(1 - (t - 0.12) / 0.25, 0, 1);
     } else if (this.rise < 1) {
       this.rise = Math.min(1, this.rise + dt / 1.4);
       const r = smooth(this.rise), m = this.mus;
@@ -602,7 +674,7 @@ export class Fighter {
         tw = punchTarget(p, pr, targets[h].clone(), this, targets[h]);
         striking = true;
         pType = p.type;
-        drive = pr < p.W ? -0.3 * smooth(pr / p.W) : pr < 0.6 ? mix(-0.3, 1, smooth((pr - p.W) / (0.52 - p.W))) : Math.max(0, 1 - smooth((pr - 0.6) / 0.4));
+        drive = pr < p.W ? -0.3 * smooth(pr / p.W) : pr < p.H ? mix(-0.3, 1, smooth((pr - p.W) / (p.E - p.W))) : Math.max(0, 1 - smooth((pr - p.H) / (1 - p.H)));
         if (p.type === 'uppercut') dip = Math.sin(pr * Math.PI) * 0.1;
         else if (p.type === 'hook' || p.type === 'overhand') dip = 0.08 * (pr < p.W ? smooth(pr / p.W) : Math.max(0, 1 - (pr - p.W) / 0.15));
       }
@@ -610,7 +682,7 @@ export class Fighter {
 
     this.twistS.t = tw; this.twistS.step(dt);
     this.hipS.t = tw * 0.55; this.hipS.step(dt);
-    const lunge = striking && pType !== 'jab' ? Math.max(0, drive) * 0.18 : 0;
+    const lunge = striking ? Math.max(0, drive) * (pType === 'jab' ? 0.12 : 0.18) : 0;
     this.pitchS.t = (this.down ? 0 : clamp(fv * 0.035, -0.12, 0.15)) + lunge - 0.55 * this.back + 0.5 * this.roll; this.pitchS.step(dt);
     this.rollS.t = 0; this.rollS.step(dt);
     const pz = (striking ? drive * PUSHZ[pType] : 0) - 0.12 * this.back + 0.1 * this.roll;

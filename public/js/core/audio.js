@@ -54,5 +54,6 @@ export const sfx = {
   thud() { tone(90, 0.35, 'sine', 0.9, 35); noise(0.2, 0.6, 180); },
   drone() { tone(60, 3, 'sine', 0.25, 42); },
   crunch() { tone(110, 0.5, 'sawtooth', 0.7, 30); noise(0.25, 0.9, 400); noise(0.12, 0.6, 1500); },
+  bone() { tone(320, 0.18, 'square', 0.5, 60); noise(0.12, 0.9, 2600); noise(0.3, 0.5, 900); },
   ring() { tone(3400, 3.6, 'sine', 0.07); tone(3330, 3.6, 'sine', 0.05); }
 };

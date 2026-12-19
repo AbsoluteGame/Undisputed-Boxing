@@ -1,9 +1,9 @@
 export const PUNCHES = {
-  jab: { dur: 0.3, dmg: 6, cost: 4 },
+  jab: { dur: 0.3, dmg: 7, cost: 4 },
   cross: { dur: 0.38, dmg: 12, cost: 8 },
   hook: { dur: 0.42, dmg: 13, cost: 8 },
   uppercut: { dur: 0.42, dmg: 14, cost: 9 },
-  overhand: { dur: 0.46, dmg: 15, cost: 10 }
+  overhand: { dur: 0.6, dmg: 19, cost: 12 }   // slow and telegraphed, but the heaviest punch when it lands clean
 };
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -23,7 +23,7 @@ export function checkContact(att, def, p, V3) {
   const pr = p.t / p.D;
   const tmp = checkContact.tmp || (checkContact.tmp = { a: new V3(), b: new V3(), n: new V3() });
   let best = null;
-  if (pr >= 0.2 && pr < 0.62) {
+  if (pr >= p.W && pr < p.H + 0.02) {
     for (const [pt, r, region] of TARGETS) {
       def.pointWorld(pt, tmp.a);
       const d = g.distanceTo(tmp.a);
@@ -36,7 +36,7 @@ export function checkContact(att, def, p, V3) {
     }
   }
   const c = p.contact;
-  if (best && pr < 0.58 && (!c || best.k <= c.k)) { p.contact = best; return null; }
+  if (best && pr < p.E + 0.06 && (!c || best.k <= c.k)) { p.contact = best; return null; }
   if (c) { p.hit = true; return c; }
   return null;
 }
@@ -51,6 +51,7 @@ export function applyHit(att, def, p, c) {
   const staF = 0.5 + 0.5 * att.stamina / 100;
   const head = c.region === 'head';
   let dmg = PUNCHES[p.type].dmg * (0.7 + att.stats.power / 150) * speedF * cleanF * (1 - def.stats.defense / 400) * staF;
+  if (p.type === 'overhand' && clean > 0.65) dmg *= 1.3;   // a clean overhand is devastating
   if (def.grace > 0) dmg *= 0.3;
   if (!head) dmg *= 0.7;
 
