@@ -1,15 +1,20 @@
 import * as THREE from 'three';
 import { go } from '../core/stateMachine.js';
 import { profile, saveProfile } from '../data/profile.js';
+import { GUARD_PRESETS, clonePose } from '../data/guardStyles.js';
 import { createWorld } from '../game/scene.js';
 import { Fighter } from '../game/fighter.js';
+import { attachAccessories } from '../game/accessories3d.js';
 import { Bot } from '../game/bot.js';
 import { PUNCHES, punchDuration, checkContact, applyHit } from '../game/combat.js';
 import { moveFor } from '../game/moveSet.js';
 import { mountControls } from '../ui/touchControls.js';
+import { checkUnlocks } from '../data/achievements.js';
+import { announce } from '../ui/popups.js';
 import { sfx } from '../core/audio.js';
 
 const BONUS = { easy: 0, medium: 20, hard: 50, pro: 100 };
+const BOT_ACC = { easy: [], medium: ['sweatband'], hard: ['bandana', 'spikes'], pro: ['halo', 'aura_gold'] };
 const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss', push: 'Pushed back' };
 const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss', push: 'block' };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -27,15 +32,17 @@ let raf, world, controls, timers = [], keyHandler = null;
 
 export const match = {
   enter(root, params = {}) {
+    const training = params.training || null;
     const diff = params.difficulty || 'medium';
     const minutes = params.minutes || 2;
-    const bd = params.bot;
-    root.innerHTML = `<div class='match'><div class='stage'></div>
+    const bd = training ? { name: 'Training Dummy', skin: '#9a8873', guard: clonePose(GUARD_PRESETS.standard.pose), stats: { power: 45, speed: 45, defense: 45, stamina: 100 } } : params.bot;
+    root.innerHTML = `<div class='match${training ? ' training' : ''}'><div class='stage'></div>
       <div class='hud'>
         <div class='hbar'><span class='nm'>${profile.name}</span><div class='bar'><i id='hpL'></i></div><div class='bar st'><i id='stL'></i></div></div>
         <div class='timer' id='timer'></div>
         <div class='hbar right'><span class='nm'>${bd.name}</span><div class='bar'><i id='hpR'></i></div><div class='bar st right'><i id='stR'></i></div></div>
       </div>
+      ${training ? `<div class='trainbar'><button data-tt='bag'>Punching Bag</button><button data-tt='dummy'>Dummy</button><span class='tsep'></span><button data-ta='1'>Active</button><button data-ta='0'>Inactive</button><span class='tstat' id='tstat'></span><button id='texit'>Exit</button></div>` : ''}
       <div class='feed left' id='feedL'></div><div class='feed right' id='feedR'></div>
       <div class='banner' id='banner'></div><div class='vig'></div><div class='bars'></div><div class='flash' id='flash'></div>
       <div class='xr' id='xr' hidden><div class='xt'>X-RAY</div><div class='xb'><i id='xrBar'></i></div><div class='xs' id='xrTxt'></div></div>
@@ -52,26 +59,82 @@ export const match = {
     cam.fov = baseFov;
     cam.updateProjectionMatrix();
     cam.position.set(0, 1.6, 4.6);
+    // Softer lighting: lower exposure and lights, and quieter reflections
+    world.renderer.toneMappingExposure = 0.8;
+    world.scene.traverse(o => { if (o.isHemisphereLight) o.intensity = 0.2; else if (o.isDirectionalLight) o.intensity *= 0.6; });
 
     const lv = Math.min(profile.level, 20);
     const base = 45 + lv * 2;
     const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, stats: { power: base, speed: base, defense: base, stamina: base } });
-    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, stats: bd.stats, trunks: 0x2a6fd6, glove: 0x2a6fd6 });
+    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, stats: bd.stats, trunks: training ? 0x666666 : 0x2a6fd6, glove: training ? 0x888888 : 0x2a6fd6 });
     // Side view: you on the left facing right, the opponent on the right facing left
     player.dir = 1; player.root.rotation.y = Math.PI / 2; player.root.position.set(-1.4, 0, 0);
     foe.dir = -1; foe.root.rotation.y = -Math.PI / 2; foe.root.position.set(1.4, 0, 0);
     world.scene.add(player.root, foe.root);
+    const pAcc = attachAccessories(player, profile.equipped);
+    const fAcc = attachAccessories(foe, training ? [] : (BOT_ACC[diff] || []));
+    const dim = () => world.scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.3; });
+    dim();
+    timers.push(setTimeout(dim, 800));
     const bot = new Bot(foe, player);
     controls = mountControls(el);
 
-    let state = 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, failed = false;
-    let lastCut = -99, daze = 0, fovKick = 0, pushCd = 0, decalN = 0;
+    let state = training ? 'fight' : 'countdown', remaining = minutes * 60, shake = 0, hitStop = 0, simT = 0, impactT = 0, failed = false;
+    let lastCut = -99, daze = 0, fovKick = 0, pushCd = 0, decalN = 0, tookHit = false;
     let koWinner = null, koLoser = null, koReal = 0, timeScale = 1, thudded = false, koTitle = 'KNOCKED OUT!';
     let cutd = null, cutScale = 0.12, downInfo = null, getupT = 0, getupF = null;
     const frames = [];
     let rf = [], rIdx = 0, rT = 0, angle = 0;
     const V3 = THREE.Vector3;
     const camTarget = new V3(0, 1.6, 4.6), headV = new V3(), look = new V3(0, 1.2, 0), _v = new V3(), hitV = new V3(), pelV = new V3();
+
+    // ---- Training: a punching bag and an optionally active dummy ----
+    let tTarget = training ? training.target : 'dummy', tActive = training ? !!training.active : false, tHits = 0, tMax = 0;
+    const bag = { th: 0, w: 0, t: 0 };
+    const bagG = new THREE.Group();
+    bagG.visible = false;
+    bagG.position.set(1.0, 3.4, 0);
+    {
+      const leather = new THREE.MeshStandardMaterial({ color: 0xa8231c, roughness: 0.5 });
+      const metal = new THREE.MeshStandardMaterial({ color: 0x8a94a3, metalness: 0.8, roughness: 0.3 });
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.95, 8, 20), leather);
+      body.position.y = -1.9; body.castShadow = true;
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.2, 8), metal);
+      chain.position.y = -0.6;
+      bagG.add(body, chain);
+      [-0.5, 0, 0.5].forEach(y => {
+        const s = new THREE.Mesh(new THREE.TorusGeometry(0.265, 0.018, 6, 20), new THREE.MeshStandardMaterial({ color: 0x14100a }));
+        s.rotation.x = Math.PI / 2; s.position.y = -1.9 + y;
+        bagG.add(s);
+      });
+      world.scene.add(bagG);
+    }
+    const bagDef = {
+      isBag: true, dir: -1, hp: 100, stamina: 100, stats: { power: 40, speed: 40, defense: 0, stamina: 100 }, grace: 0, headDmg: 0, cutN: 0, downs: 0, vx: 0, stagger: 0,
+      blocking: false, punch: null, guard: clonePose(GUARD_PRESETS.standard.pose), lean: 0, crouch: 0, back: 0, counter: 0, down: false, root: { position: bagG.position },
+      pointWorld(name, out) { const d = name === 'head' ? 1.55 : name === 'chest' ? 1.9 : 2.25; return out.set(bagG.position.x + Math.sin(bag.th) * d, bagG.position.y - Math.cos(bag.th) * d, 0); },
+      hurt() {}, addCut() {}, startFall() {}
+    };
+    const setTarget = t => {
+      tTarget = t;
+      const isBag = t === 'bag';
+      foe.root.visible = !isBag;
+      bagG.visible = isBag;
+      if (isBag) { foe.root.position.x = 5; foe.vx = 0; bag.th = 0; bag.w = 0; }
+      else { foe.root.position.x = 1.4; foe.vx = 0; }
+      el.querySelectorAll('[data-tt]').forEach(b => b.classList.toggle('on', b.dataset.tt === t));
+    };
+    const setActive = a => {
+      tActive = a;
+      el.querySelectorAll('[data-ta]').forEach(b => b.classList.toggle('on', (b.dataset.ta === '1') === a));
+    };
+    if (training) {
+      el.querySelectorAll('[data-tt]').forEach(b => { b.onclick = () => setTarget(b.dataset.tt); });
+      el.querySelectorAll('[data-ta]').forEach(b => { b.onclick = () => setActive(b.dataset.ta === '1'); });
+      $('texit').onclick = () => go('training');
+      setTarget(tTarget);
+      setActive(tActive);
+    }
 
     // ---- Effects: sparks, sweat, spit, blood, bone shards and blood stains on the canvas ----
     const fx = [];
@@ -154,11 +217,11 @@ export const match = {
       f.classList.add('go');
     };
 
-    const popup = (side, kind, dmg) => {
+    const popup = (side, kind, dmg, extra) => {
       const feed = feeds[side];
       const d = document.createElement('div');
       d.className = 'pop ' + CLS[kind];
-      d.innerHTML = `<b>${LABEL[kind]}</b>${dmg != null ? `<span>-${Math.round(dmg)}</span>` : ''}`;
+      d.innerHTML = `<b>${LABEL[kind]}</b>${dmg != null ? `<span>-${Math.round(dmg)}</span>` : ''}${extra ? `<em>${extra}</em>` : ''}`;
       feed.appendChild(d);
       while (feed.children.length > 4) feed.firstChild.remove();
       timers.push(setTimeout(() => d.remove(), 1700));
@@ -189,7 +252,7 @@ export const match = {
     // Push the opponent away to make space
     controls.onPush = () => {
       if (state !== 'fight' || player.down || player.stamina < 6 || pushCd > 0) return;
-      if (foe.root.position.x - player.root.position.x > 1.4) return;
+      if (tTarget === 'bag' || foe.root.position.x - player.root.position.x > 1.4) return;
       pushCd = 1.2;
       player.stamina -= 6;
       foe.hurt(5);
@@ -230,7 +293,12 @@ export const match = {
     // ---- A landed punch ----
     function onHit(att, def, p, c) {
       const r = applyHit(att, def, p, c);
-      popup(def === player ? 'L' : 'R', r.kind, r.dmg);
+      if (training) {
+        def.hp = 100; def.stamina = 100; def.down = false; def.downs = 0; r.ko = false; r.down = false;
+        if (att === player) { tHits++; tMax = Math.max(tMax, Math.round(c.speed * 3.6)); }
+        if (def.isBag) bag.w += att.dir * (r.dmg * 0.05 + c.speed * 0.15);
+      } else if (def === player && r.kind !== 'block' && r.kind !== 'partial') tookHit = true;
+      popup(def === player ? 'L' : 'R', r.kind, r.dmg, training && att === player ? Math.round(c.speed * 3.6) + ' km/h' : null);
       def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
       const a = att.dir;
       if (r.kind === 'block' || r.kind === 'partial') {
@@ -240,15 +308,27 @@ export const match = {
       }
       sfx.hit(r.dmg / 8);
       emit(hitV, r.kind === 'critical' ? 14 : 7, { ...SPARK, color: r.kind === 'critical' ? 0xff5a2a : 0xffffff });
-      if (c.region === 'head') {
-        emit(hitV, 6, { ...SWEAT, dx: a * 1.5 });
-        if (r.kind === 'critical' || r.down || r.ko) emit(hitV, 4, { ...SPIT, dx: a * 2.5 });
-        if (r.kind === 'critical' || def.headDmg > (def.cutN + 1) * 12) { def.addCut(); emit(hitV, 8, { ...BLOOD, dx: a * 1.5 }); }
+      if (!training) {
+        if (att === player) {
+          if (r.kind === 'critical' && c.region === 'head') profile.st.crits++;
+          if (att.counter > 0) profile.st.counters++;
+        }
+        if (c.region === 'head') {
+          emit(hitV, 6, { ...SWEAT, dx: a * 1.5 });
+          if (r.kind === 'critical' || r.down || r.ko) emit(hitV, 4, { ...SPIT, dx: a * 2.5 });
+          if (r.kind === 'critical' || def.headDmg > (def.cutN + 1) * 12) {
+            const n = def.cutN;
+            def.addCut();
+            if (def === foe && def.cutN > n) profile.st.cuts++;
+            emit(hitV, 8, { ...BLOOD, dx: a * 1.5 });
+          }
+        }
+        if (r.kind === 'critical') splat(2);
       }
-      if (r.kind === 'critical') splat(2);
       shake = def === player ? 1.4 : 0.9;
       hitStop = r.kind === 'critical' ? 0.08 : 0.04;
       fovKick = r.kind === 'critical' ? 3 : 1.2;
+      if (training) return;
       if (r.ko || r.down) def.startFall(clamp(r.power / 10, 0.6, 2));
       const big = r.ko || r.down || (r.kind === 'critical' && c.region === 'head' && simT - lastCut > 6);
       if (big) startCut(att, def, r);
@@ -353,6 +433,7 @@ export const match = {
     function wakeSuccess() {
       const f = downInfo.f;
       f.getUp();
+      if (f === player) profile.st.getups++;
       getupF = f;
       getupT = 0;
       state = 'getup';
@@ -456,25 +537,42 @@ export const match = {
       const koWin = won && kind === 'ko';
       const coins = draw ? 15 : won ? 40 + BONUS[diff] + (koWin ? 20 : 0) : 10;
       const xp = draw ? 20 : won ? 50 + BONUS[diff] / 2 : 15;
-      if (won) { profile.wins++; if (koWin) profile.kos++; } else if (!draw) profile.losses++;
+      if (won) {
+        profile.wins++;
+        if (koWin) profile.kos++;
+        profile.st.streak++;
+        profile.st.best = Math.max(profile.st.best, profile.st.streak);
+        profile.st.beat[diff] = true;
+        if (kind === 'ko' && koTitle === 'TECHNICAL KNOCKOUT') profile.st.tkos++;
+        if (!tookHit) profile.st.perfect++;
+      } else if (!draw) {
+        profile.losses++;
+        profile.st.streak = 0;
+      }
       profile.coins += coins;
       profile.xp += xp;
       let up = 0;
       while (profile.xp >= profile.level * 100) { profile.xp -= profile.level * 100; profile.level++; up++; }
       saveProfile();
+      const unlocked = checkUnlocks();
       const box = document.createElement('div');
       box.className = 'result';
       box.innerHTML = `<div class='result-box'><h2>${draw ? 'Draw' : won ? 'Victory' : 'Defeat'}</h2><p>${kind === 'ko' ? 'Knockout' : 'Decision'}</p><p class='gold'>+${coins} coins &middot; +${xp} XP</p>${up ? `<p class='gold'>Level up! You are level ${profile.level}</p>` : ''}<div class='seg'><button class='btn' id='rMenu'>Menu</button><button class='btn primary' id='rAgain'>Rematch</button></div></div>`;
       el.appendChild(box);
       box.querySelector('#rMenu').onclick = () => go('mainMenu');
       box.querySelector('#rAgain').onclick = () => go('versusIntro', { difficulty: diff, minutes });
+      if (unlocked.length) timers.push(setTimeout(() => announce(unlocked), 900));
     }
 
-    [['3', 600], ['2', 1600], ['1', 2600], ['FIGHT!', 3600]].forEach(([t, ms]) => timers.push(setTimeout(() => {
-      banner(t);
-      sfx.beep(t === 'FIGHT!');
-      if (t === 'FIGHT!') { state = 'fight'; sfx.bell(); }
-    }, ms)));
+    if (!training) {
+      [['3', 600], ['2', 1600], ['1', 2600], ['FIGHT!', 3600]].forEach(([t, ms]) => timers.push(setTimeout(() => {
+        banner(t);
+        sfx.beep(t === 'FIGHT!');
+        if (t === 'FIGHT!') { state = 'fight'; sfx.bell(); }
+      }, ms)));
+    } else {
+      banner('TRAINING');
+    }
 
     function step(dt) {
       const fighting = state === 'fight';
@@ -500,8 +598,9 @@ export const match = {
       } else if (!player.down) {
         player.crouchT = 0; player.leanT = 0; player.blocking = false; player.dodge = null;
       }
-      if (fighting) bot.update(dt, tryPunch);
-      else bot.vx = 0;
+      const botOn = !training || (tActive && tTarget === 'dummy');
+      if (fighting && botOn) bot.update(dt, tryPunch);
+      else { bot.vx = 0; if (training) { foe.blocking = false; foe.dodge = null; foe.leanT = 0; foe.crouchT = 0; } }
 
       player.desiredV = want;
       foe.desiredV = bot.vx;
@@ -536,7 +635,20 @@ export const match = {
       player.trackGloves(sdt);
       foe.trackGloves(sdt);
 
-      [[player, foe], [foe, player]].forEach(([att, def]) => {
+      // Punching bag physics: a pendulum that swings when hit
+      if (training && tTarget === 'bag') {
+        bag.t += sdt;
+        const L = 1.9, A = 0.9, om = 0.9;
+        const pa = tActive ? -A * om * om * Math.sin(om * bag.t) : 0;
+        bag.w += (-(9.8 / L) * Math.sin(bag.th) - 1.3 * bag.w - (pa / L) * Math.cos(bag.th)) * sdt;
+        bag.th += bag.w * sdt;
+        bagG.position.x = 1.0 + (tActive ? A * Math.sin(om * bag.t) : 0);
+        bagG.rotation.z = bag.th;
+      }
+
+      const target = training && tTarget === 'bag' ? bagDef : foe;
+      [[player, target], [foe, player]].forEach(([att, def]) => {
+        if (att === foe && (target === bagDef || (training && !tActive))) return;
         if (state === 'fight' && att.punch) {
           const c = checkContact(att, def, att.punch, THREE.Vector3);
           if (c) onHit(att, def, att.punch, c);
@@ -544,11 +656,12 @@ export const match = {
         const lp = att.lastPunch;
         if (lp) {
           att.lastPunch = null;
-          if (state === 'fight' && !lp.hit && lp.minDist < 0.7) {
+          if (state === 'fight' && !lp.hit && lp.minDist < 0.7 && !def.isBag) {
             if (Math.abs(def.lean) > 0.4 || def.crouch > 0.4 || def.back > 0.4) {
               popup(def === player ? 'L' : 'R', 'dodge');
               def.stamina = Math.min(100, def.stamina + 6);
               def.counter = 1.2;
+              if (def === player && !training) profile.st.dodges++;
             } else if (att === player) popup('L', 'miss');
           }
         }
@@ -563,8 +676,9 @@ export const match = {
           emit(hitV, 1, { ...BLOOD, spread: 0.6, up: 0.2, dx: 0, life: 1.4 });
         }
       });
+      if (training) { player.hp = 100; foe.hp = 100; }
 
-      if (state === 'fight') {
+      if (state === 'fight' && !training) {
         remaining -= dt;
         if (remaining <= 0) { remaining = 0; endMatch(); }
       }
@@ -593,6 +707,7 @@ export const match = {
       $('hpR').style.width = foe.hp + '%';
       $('stL').style.width = player.stamina + '%';
       $('stR').style.width = foe.stamina + '%';
+      if (training) $('tstat').textContent = 'Hits ' + tHits + '  Top ' + tMax + ' km/h';
 
       if (state === 'fight' || state === 'ko' || state === 'cutB') {
         simT += sdt;
@@ -625,7 +740,7 @@ export const match = {
         cam.lookAt(look);
       } else {
         // Audience camera, panning and pulling back with the fighters
-        const px = player.root.position.x, fx2 = foe.root.position.x;
+        const px = player.root.position.x, fx2 = (training && tTarget === 'bag') ? bagG.position.x : foe.root.position.x;
         const mid = (px + fx2) / 2, span = Math.abs(fx2 - px);
         camTarget.set(mid * 0.8, 1.6, 4.4 + Math.max(0, span - 2.2) * 0.55);
         cam.position.lerp(camTarget, 1 - Math.exp(-5 * dt));
@@ -650,6 +765,8 @@ export const match = {
       try {
         const fxScale = state === 'cutB' ? cutScale : state === 'ko' ? timeScale : state === 'cutA' || state === 'replay' ? 0 : 1;
         stepFx(dt * fxScale);
+        pAcc.update(dt * Math.max(fxScale, 0.1));
+        fAcc.update(dt * Math.max(fxScale, 0.1));
         if (daze > 0) { daze -= dt; if (daze <= 0) el.classList.remove('dazed'); }
         if (state === 'replay') stepReplay(dt);
         else if (state === 'cutA') stepCutA(dt);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Fighter } from '../game/fighter.js';
+import { attachAccessories } from '../game/accessories3d.js';
 import { profile } from '../data/profile.js';
 
 // Small rotating 3D boxer for the Character screens
@@ -11,8 +12,8 @@ export function mountPreview(container, showGuard) {
   renderer.domElement.style.cssText = 'width:100%;height:100%;display:block';
 
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.3));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.1));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.2);
   sun.position.set(2, 4, 3);
   scene.add(sun);
   const cam = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
@@ -23,6 +24,7 @@ export function mountPreview(container, showGuard) {
   f.kinematic = true;
   f.blocking = showGuard;
   scene.add(f.root);
+  const acc = attachAccessories(f, profile.equipped);
 
   const fit = () => {
     const w = container.clientWidth || 200, h = container.clientHeight || 250;
@@ -42,6 +44,7 @@ export function mountPreview(container, showGuard) {
     f.guard = profile.guard;
     f.setSkin(profile.skin);
     f.update(dt);
+    acc.update(dt);
     renderer.render(scene, cam);
   };
   raf = requestAnimationFrame(loop);
