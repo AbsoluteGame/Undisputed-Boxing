@@ -1,17 +1,21 @@
 import { go } from '../../core/stateMachine.js';
 import { shell } from '../../ui/common.js';
+import { ICONS } from '../../ui/badge.js';
+
+const TILES = [
+  ['accessories', 'Accessories', 'Equip your gear', 'glove'],
+  ['crates', 'Crates', 'Open for rare items', 'box'],
+  ['achievements', 'Achievements', 'Earn exclusive rewards', 'trophy'],
+  ['badges', 'Badges', 'Your trophy wall', 'shield'],
+  ['style', 'Change Style', 'Hand position', 'fist'],
+  ['skin', 'Skin', 'Skin color', 'aura']
+];
 
 export const character = {
   enter(root) {
     const body = shell(root, 'Locker');
-    body.innerHTML = `<div class='tiles'>
-      <button class='tile' data-go='accessories'>Accessories<small>Equip your gear</small></button>
-      <button class='tile' data-go='crates'>Crates<small>Open for rare items</small></button>
-      <button class='tile' data-go='achievements'>Achievements<small>Earn exclusive rewards</small></button>
-      <button class='tile' data-go='badges'>Badges<small>Your trophy wall</small></button>
-      <button class='tile' data-go='style'>Change Style<small>Hand position</small></button>
-      <button class='tile' data-go='skin'>Skin<small>Skin color</small></button>
-    </div>`;
-    body.querySelectorAll('[data-go]').forEach((b, i) => { b.style.setProperty('--i', i); b.onclick = () => go(b.dataset.go); });
+    body.innerHTML = `<div class='tiles'>${TILES.map(([k, t, d, ic], i) =>
+      `<button class='tile' data-go='${k}' style='--i:${i}'><span class='tico'><svg viewBox='0 0 24 24'>${ICONS[ic]}</svg></span>${t}<small>${d}</small></button>`).join('')}</div>`;
+    body.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => go(b.dataset.go); });
   }
 };

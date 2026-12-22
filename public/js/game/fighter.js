@@ -18,7 +18,7 @@ const WIND = {
   cross: [0.22, 0.45, 0.18, 0.52, 0.62],
   hook: [0.3, 0.6, 0.3, 0.52, 0.6],
   uppercut: [0.26, 0.5, 0.2, 0.52, 0.6],
-  overhand: [0.38, 0.7, 0.36, 0.54, 0.62]
+  overhand: [0.38, 0.8, 0.4, 0.54, 0.62]
 };
 const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3(), _o = new V3(), _u = new V3();
 const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
@@ -157,7 +157,12 @@ function curve(type, side, u, f) {
     case 'cross': return { x: side * 0.03 + ox, y: 1.62 + oy, z: 0.24 + 0.68 * e, twist: -side * 0.9 };
     case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.4 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.05 };
     case 'uppercut': return { x: side * 0.1 + ox, y: 1.0 + 0.66 * e + oy, z: 0.3 + 0.36 * e, twist: -side * 0.55 };
-    default: return { x: side * 0.45 * (1 - u) + ox, y: 1.98 - 0.4 * u + oy, z: 0.2 + 0.6 * e, twist: -side * 0.95 };
+    default: {
+      // Overhand: a looping arc. The glove starts out by the ear, swings out and over the opponent's
+      // guard (elbow high), then drops diagonally onto the side of the head - not straight up and down.
+      const arc = Math.sin(Math.PI * (0.15 + 0.85 * u));
+      return { x: side * 0.52 * Math.pow(1 - u, 1.2) + ox, y: 1.58 + 0.34 * arc + oy, z: 0.15 + 0.78 * e, twist: -side * 1.2 };
+    }
   }
 }
 
@@ -403,7 +408,6 @@ export class Fighter {
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.position.y = 0.015;
     this.root.add(this.shadow);
-    this.root.traverse(o => { if (o.isMesh && o.material !== INK && o !== this.shadow) o.castShadow = true; });
 
     this.handS = { l: new VSpring(260, 26, poseHand(this.rest, 1, this)), r: new VSpring(260, 26, poseHand(this.rest, -1, this)) };
   }
@@ -659,7 +663,7 @@ export class Fighter {
     const targets = { l: poseHand(rest, 1, this), r: poseHand(rest, -1, this) };
     targets.l.y -= 0.12 * this.back; targets.r.y -= 0.12 * this.back;       // hands drop when leaning back
     targets.l.x -= 0.05 * this.roll; targets.r.x += 0.05 * this.roll;       // gloves tuck in during the roll
-    let tw = 0, striking = false, dip = 0, drive = 0, pType = null;
+    let tw = 0, striking = false, dip = 0, drive = 0, pType = null, prNow = 0;
     const p = this.punch;
     if (p) {
       p.t += dt;
@@ -674,6 +678,7 @@ export class Fighter {
         tw = punchTarget(p, pr, targets[h].clone(), this, targets[h]);
         striking = true;
         pType = p.type;
+        prNow = pr;
         drive = pr < p.W ? -0.3 * smooth(pr / p.W) : pr < p.H ? mix(-0.3, 1, smooth((pr - p.W) / (p.E - p.W))) : Math.max(0, 1 - smooth((pr - p.H) / (1 - p.H)));
         if (p.type === 'uppercut') dip = Math.sin(pr * Math.PI) * 0.1;
         else if (p.type === 'hook' || p.type === 'overhand') dip = 0.08 * (pr < p.W ? smooth(pr / p.W) : Math.max(0, 1 - (pr - p.W) / 0.15));
@@ -718,7 +723,9 @@ export class Fighter {
       hs.step(dt);
       const dirS = _p.subVectors(hs.p, tl[S]).normalize();
       const wrist = hs.p.clone().addScaledVector(dirS, -GC);
-      const arm = bend(tl[S], wrist, ARM, ARM, new V3(side * 0.6, -1, -0.3));
+      // Hooks and overhands throw the elbow out and up, so the arm swings like a lever instead of folding down
+      const ek = hot && (pType === 'hook' || pType === 'overhand') ? smooth((prNow - 0.05) / 0.3) * (1 - smooth((prNow - p.H) / 0.25)) : 0;
+      const arm = bend(tl[S], wrist, ARM, ARM, new V3(side * (0.6 + 0.5 * ek), -1 + 1.6 * ek, -0.3 + 0.15 * ek));
       tl[E].copy(arm.mid);
       tl[W].copy(arm.end);
       const f = F[h];

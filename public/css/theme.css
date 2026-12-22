@@ -1,0 +1,64 @@
+:root { --glass: rgba(16, 22, 34, .74); --edge: rgba(255, 255, 255, .1); --red2: #ff5a4a; --ice: #8fd3ff; }
+body { background: radial-gradient(110% 90% at 50% -15%, #2a3a55 0%, #121a2a 45%, #090d14 82%); }
+
+/* Living background: slow light sweeps and rising embers behind every menu screen */
+#app::before { content: ''; position: absolute; inset: -20%; pointer-events: none; background: conic-gradient(from 200deg at 28% -10%, transparent 0 18deg, rgba(255, 226, 150, .11) 27deg, transparent 38deg 360deg), conic-gradient(from 160deg at 76% -10%, transparent 0 18deg, rgba(143, 211, 255, .10) 27deg, transparent 38deg 360deg); animation: sweep 9s ease-in-out infinite alternate; }
+#app::after { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; background-image: radial-gradient(2px 2px at 12% 85%, rgba(255, 180, 90, .9), transparent 60%), radial-gradient(2px 2px at 28% 92%, rgba(255, 120, 70, .8), transparent 60%), radial-gradient(3px 3px at 47% 88%, rgba(255, 210, 120, .8), transparent 60%), radial-gradient(2px 2px at 63% 95%, rgba(255, 150, 80, .8), transparent 60%), radial-gradient(2px 2px at 78% 86%, rgba(255, 200, 110, .9), transparent 60%), radial-gradient(3px 3px at 90% 92%, rgba(255, 130, 70, .8), transparent 60%); animation: embers 8s linear infinite; }
+@keyframes sweep { from { transform: rotate(-3deg) scale(1.05); } to { transform: rotate(3deg) scale(1.05); } }
+@keyframes embers { 0% { transform: translateY(10%); opacity: 0; } 20% { opacity: .75; } 100% { transform: translateY(-35%); opacity: 0; } }
+.match #app::before, .match #app::after { display: none; }
+
+/* Logo type: brushed gold and red with a drop shadow */
+.intro h1, .menu-title { background: linear-gradient(180deg, #ffffff 0%, #ffe9a8 48%, #e6a52c 100%); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 .05em .03em rgba(0, 0, 0, .65)) drop-shadow(0 0 .35em rgba(224, 173, 69, .25)); text-shadow: none; }
+.intro h1 span, .menu-title span { background: linear-gradient(180deg, #ff7a68 0%, #d6372f 60%, #8f1712 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.logo-glove { width: min(16vh, 18vw); color: var(--rope); filter: drop-shadow(0 0 18px rgba(214, 55, 47, .7)); animation: floaty 2.4s ease-in-out infinite alternate; }
+.logo-glove .ico { width: 100%; height: 100%; margin: 0; fill: currentColor; stroke: #5a0f0b; stroke-width: 1; }
+.intro p { padding: .5rem 1.4rem; border: 1px solid var(--edge); border-radius: 40px; background: var(--glass); color: #cfd8e6; }
+.intro-ver { position: absolute; bottom: 2vh; right: 3vw; color: var(--muted); font-size: .8rem; letter-spacing: .2em; text-transform: uppercase; }
+
+/* Main menu */
+.profile-chip { background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--edge); border-radius: 60px 14px 14px 60px; padding: .3rem 1.2rem .3rem .3rem; box-shadow: 0 6px 22px rgba(0, 0, 0, .45); }
+.profile-chip .lvl { width: 3.2rem; height: 3.2rem; border-radius: 50%; background: conic-gradient(var(--gold) calc(var(--p, 0) * 1%), rgba(255, 255, 255, .14) 0); display: grid; place-items: center; }
+.profile-chip .lvl b { width: 2.5rem; height: 2.5rem; border-radius: 50%; background: #0f141f; display: grid; place-items: center; font-size: 1.25rem; font-weight: 900; color: #fff; }
+.profile-chip .who b { font-size: 1.15rem; }
+.profile-chip .who small { color: #cfd8e6; display: flex; align-items: center; gap: .25rem; }
+.coin { display: inline-block; width: .85em; height: .85em; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff3b0, #e0ad45 60%, #a8741a); box-shadow: 0 0 6px rgba(224, 173, 69, .6); }
+.menu-list button { background: linear-gradient(90deg, var(--rope) 0 6px, rgba(24, 32, 48, .92) 6px 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 -10px 20px rgba(0, 0, 0, .25); animation: menuIn .55s cubic-bezier(.2, 1, .3, 1) both; animation-delay: calc(var(--i, 0) * .06s + .1s); display: flex; align-items: center; }
+.menu-list button .ico { flex: none; box-sizing: content-box; width: 1.1em; height: 1.1em; padding: .35em; margin-right: .75rem; border-radius: 50%; background: rgba(255, 255, 255, .09); }
+.menu-list button:active { background: linear-gradient(90deg, var(--gold) 0 6px, rgba(44, 58, 82, .96) 6px 100%); }
+.menu-list button.locked { opacity: .7; }
+@keyframes menuIn { from { opacity: 0; transform: translateX(-60px); } to { opacity: 1; transform: none; } }
+.menu-card { position: absolute; right: 1.4rem; bottom: 4vh; width: min(15rem, 30vw); background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--edge); border-top: 3px solid var(--gold); border-radius: 14px; padding: .6rem .9rem; animation: cardIn .6s ease .4s both; box-shadow: 0 8px 26px rgba(0, 0, 0, .5); }
+.mc-row { display: flex; justify-content: space-between; padding: .18rem 0; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.mc-row span { color: var(--muted); }
+.mc-badges { display: flex; gap: .5rem; justify-content: center; margin-top: .5rem; }
+.mc-badges .sbadge { width: 2.6rem; }
+.mc-empty { color: var(--muted); font-size: .8rem; text-align: center; margin-top: .4rem; }
+
+/* Sub-screens */
+.screen-head { padding-bottom: .5rem; border-bottom: 1px solid var(--edge); }
+.screen-head h2 { background: linear-gradient(180deg, #fff, #ffd98a); -webkit-background-clip: text; background-clip: text; color: transparent; letter-spacing: .03em; }
+.back { border-radius: 40px; padding: .45rem 1.1rem; background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid var(--edge); }
+.btn, .seg button { border-radius: 40px; background: var(--glass); border: 1px solid var(--edge); transition: transform .12s, box-shadow .2s; }
+.btn:active, .seg button:active { transform: scale(.95); }
+.btn.primary, .seg button.on { background: linear-gradient(180deg, #ff5a4a, #c4281f); border-color: #ff8a7c; box-shadow: 0 0 16px rgba(214, 55, 47, .55); }
+.screen-body > * { animation: cardIn .45s ease both; }
+.row { background: var(--glass); border: 1px solid var(--edge); border-radius: 12px; padding: .6rem .9rem; margin-bottom: .45rem; }
+.tiles { gap: 1.1rem; }
+.tile { position: relative; overflow: hidden; background: linear-gradient(160deg, rgba(44, 58, 84, .9), rgba(14, 19, 30, .94)); border: 1px solid var(--edge); border-top: 3px solid var(--rope); border-radius: 16px; box-shadow: 0 8px 22px rgba(0, 0, 0, .4); gap: .45rem; }
+.tile::after { content: ''; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 38%, rgba(255, 255, 255, .15) 50%, transparent 62%); transform: translateX(-130%); transition: transform .7s; pointer-events: none; }
+.tile:active::after { transform: translateX(130%); }
+.tile:active { transform: scale(.97); }
+.tico { width: 2.8rem; height: 2.8rem; padding: .55rem; border-radius: 50%; background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, .22), rgba(255, 255, 255, .05)); color: var(--gold); border: 1px solid var(--edge); }
+.tico svg { width: 100%; height: 100%; fill: currentColor; }
+.modal-box { background: var(--glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--edge); border-top: 4px solid var(--rope); box-shadow: 0 20px 60px rgba(0, 0, 0, .6); animation: popCard .35s cubic-bezier(.2, 1.4, .4, 1); }
+
+/* Versus intro */
+.fcard { background: linear-gradient(170deg, rgba(40, 54, 80, .92), rgba(14, 19, 30, .95)); border: 1px solid var(--edge); border-top: 4px solid var(--gold); border-radius: 16px; animation: vsIn .6s cubic-bezier(.2, 1, .3, 1) both; box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.fcard.right { animation-name: vsInR; border-top-color: var(--rope); }
+.vs { text-shadow: 0 0 24px rgba(214, 55, 47, .85); animation: vsPulse 1.1s ease-in-out infinite alternate; }
+@keyframes vsIn { from { opacity: 0; transform: translateX(-80px); } to { opacity: 1; transform: none; } }
+@keyframes vsInR { from { opacity: 0; transform: translateX(80px); } to { opacity: 1; transform: none; } }
+@keyframes vsPulse { from { transform: scale(.94); } to { transform: scale(1.08); } }
+@keyframes cardIn { from { opacity: 0; transform: translateY(14px) scale(.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { #app::before, #app::after, .logo-glove, .vs { animation: none; } }
