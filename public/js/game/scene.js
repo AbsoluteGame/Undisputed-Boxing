@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { settings, resolutionScale } from '../core/settings.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o });
@@ -14,28 +13,37 @@ function tex(w, h, draw) {
   return t;
 }
 
-// Plain, even lighting: no spotlights, beams, glow or hard shadows over the ring.
+// HDR image-based lighting (a soft studio environment) with ACES tone mapping, a gentle key and
+// fill light, and no spotlights, beams or glow over the ring. A phone browser cannot do real ray
+// tracing, so reflections come from the environment map and the creases carry baked shadow.
 export function createWorld(container) {
-  const renderer = new THREE.WebGLRenderer({ antialias: settings.resolution !== 'low', powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.max(0.5, Math.min(devicePixelRatio, 2) * resolutionScale()));
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.max(0.5, Math.min(devicePixelRatio, 2)));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.95;
   renderer.domElement.className = 'gl';
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0e14);
   scene.fog = new THREE.Fog(0x0b0e14, 16, 46);
-  // Audience view: camera sits on the near side of the ring, looking across it
-  const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
-  camera.position.set(0, 1.75, 6.4);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 80);
+  camera.position.set(-4, 1.9, 0.65);
 
-  scene.add(new THREE.AmbientLight(0xdfe6ff, 1.3));
-  const key = new THREE.DirectionalLight(0xffffff, 1.7);
-  key.position.set(-1, 6, 5);
+  scene.add(new THREE.HemisphereLight(0xcfd9ff, 0x2a2420, 0.5));
+  const key = new THREE.DirectionalLight(0xfff1dc, 1.4);
+  key.position.set(-3, 7, 4);
   scene.add(key);
+  const fill = new THREE.DirectionalLight(0x9db8ff, 0.45);
+  fill.position.set(4, 3, -5);
+  scene.add(fill);
 
-  // Canvas floor with the game logo
+  import('three/addons/environments/RoomEnvironment.js').then(m => {
+    const pm = new THREE.PMREMGenerator(renderer);
+    scene.environment = pm.fromScene(new m.RoomEnvironment(), 0.04).texture;
+    scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.45; });
+  }).catch(() => {});
+
   const floorTex = tex(1024, 1024, (g, w, h) => {
     g.fillStyle = '#2a3250'; g.fillRect(0, 0, w, h);
     g.fillStyle = '#222a45';
@@ -47,7 +55,7 @@ export function createWorld(container) {
     g.fillStyle = '#e0ad45'; g.fillText('UNDISPUTED', w / 2, h / 2 - 10);
     g.fillStyle = '#d6372f'; g.fillText('BOXING', w / 2, h / 2 + 120);
   });
-  const top = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 11.2), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.9 }));
+  const top = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 11.2), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.8 }));
   top.rotation.x = -Math.PI / 2;
   top.position.y = 0.001;
   const platform = new THREE.Mesh(new THREE.BoxGeometry(11.6, 1.1, 11.6), std(0x5a1512));
@@ -57,7 +65,7 @@ export function createWorld(container) {
   arena.position.y = -1.1;
   scene.add(top, platform, arena);
 
-  // Ropes, posts and pads (the near side is left open so the view is clear)
+  // Ropes, posts and pads. The camera now sits behind the fighter, so the near end is left open.
   const H = 5.4;
   const corners = [[-H, -H, 0xd6372f], [H, -H, 0x2a6fd6], [H, H, 0xf1f2ee], [-H, H, 0xf1f2ee]];
   corners.forEach(([x, z, c]) => {
@@ -68,7 +76,7 @@ export function createWorld(container) {
   const rope = (a, b, y, color) => {
     const A = new THREE.Vector3(a[0], y, a[1]), B = new THREE.Vector3(b[0], y, b[1]);
     const dir = new THREE.Vector3().subVectors(B, A);
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, dir.length(), 10), std(color, { roughness: 0.6 }));
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, dir.length(), 10), std(color, { roughness: 0.55 }));
     m.position.copy(A).addScaledVector(dir, 0.5);
     m.quaternion.setFromUnitVectors(UP, dir.normalize());
     scene.add(m);
@@ -78,9 +86,9 @@ export function createWorld(container) {
     rope(corners[0], corners[1], y, c);
     rope(corners[1], corners[2], y, c);
     rope(corners[3], corners[0], y, c);
+    rope(corners[2], corners[3], y, c);
   });
 
-  // Crowd: rows of silhouettes on the far side and the ends
   const rows = 3, per = 70, total = rows * per;
   const bodies = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.75, 0.35), std(0xffffff, { roughness: 1 }), total);
   const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.17, 8, 6), std(0xffffff, { roughness: 1 }), total);
@@ -106,7 +114,6 @@ export function createWorld(container) {
   }
   scene.add(bodies, heads);
 
-  // Big screen behind the ring
   const screenTex = tex(1024, 256, (g, w, h) => {
     g.fillStyle = '#0a0d14'; g.fillRect(0, 0, w, h);
     g.textAlign = 'center';
@@ -117,6 +124,10 @@ export function createWorld(container) {
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(18, 4.5), new THREE.MeshBasicMaterial({ map: screenTex }));
   screen.position.set(0, 6.5, -17);
   scene.add(screen);
+  const screen2 = screen.clone();
+  screen2.position.set(17, 6.5, 0);
+  screen2.rotation.y = -Math.PI / 2;
+  scene.add(screen2);
 
   const resize = () => {
     const w = container.clientWidth || innerWidth, h = container.clientHeight || innerHeight;
