@@ -1,32 +1,34 @@
 const TYPES = ['jab', 'jab', 'jab', 'cross', 'hook', 'hook', 'uppercut', 'overhand'];
 
+// The bot works on the whole ring floor: it closes the distance, backs off, circles and attacks
 export class Bot {
   constructor(fighter, target) {
     this.f = fighter;
     this.t = target;
     this.s = fighter.stats;
-    this.vx = 0;
+    this.want = { x: 0, z: 0 };
     this.cool = 1;
     this.blockT = 0;
     this.leanT = 0;
     this.leanDir = 1;
     this.mode = 'back';
     this.saw = false;
+    this.circleT = 0;
+    this.circle = 0;
   }
 
   update(dt, tryPunch) {
     const f = this.f, t = this.t;
-    const st = 0.55 + 0.45 * f.stamina / 100;   // a tired bot moves and punches slower
-    const dist = Math.abs(f.root.position.x - t.root.position.x);
-    const toward = Math.sign(t.root.position.x - f.root.position.x);
-    this.cool -= dt; this.blockT -= dt; this.leanT -= dt;
+    const st = 0.55 + 0.45 * f.stamina / 100;
+    const dx = t.root.position.x - f.root.position.x, dz = t.root.position.z - f.root.position.z;
+    const dist = Math.hypot(dx, dz) || 0.001, nx = dx / dist, nz = dz / dist;
+    this.cool -= dt; this.blockT -= dt; this.leanT -= dt; this.circleT -= dt;
 
     if (t.punch && !this.saw && dist < 1.6) {
       this.saw = true;
       const r = Math.random(), blockChance = this.s.defense / 140;
       if (r < blockChance) this.blockT = 0.55;
       else if (r < blockChance + 0.25) {
-        // Ali-style evasion: lean back, or roll under with a weave
         this.leanT = 0.45;
         this.mode = Math.random() < 0.5 ? 'back' : 'roll';
         this.leanDir = Math.random() < 0.5 ? 1 : -1;
@@ -45,9 +47,16 @@ export class Bot {
       f.crouchT = 0;
     }
 
-    const gap = dist - 1.0;
-    this.vx = f.stagger > 0 || f.down ? 0 : (gap > 0.15 ? toward : gap < -0.15 ? -toward * 0.7 : 0) * (1.1 + this.s.speed / 120) * st;
-    if (f.blocking) this.vx *= 0.3;
+    if (this.circleT <= 0) {
+      this.circleT = 1 + Math.random() * 1.5;
+      this.circle = Math.random() < 0.4 ? 0 : (Math.random() < 0.5 ? -1 : 1);
+    }
+    const gap = dist - 1.0, stun = f.stagger > 0 || f.down;
+    let sp = stun ? 0 : (gap > 0.15 ? 1 : gap < -0.15 ? -0.7 : 0) * (1.1 + this.s.speed / 120) * st;
+    let sc = stun ? 0 : this.circle * 0.9 * st;
+    if (f.blocking) { sp *= 0.3; sc *= 0.3; }
+    this.want.x = nx * sp + nz * sc;
+    this.want.z = nz * sp - nx * sc;
 
     if (this.cool <= 0 && dist < 1.2 && !f.blocking && !f.down) {
       const aggr = 0.35 + this.s.speed / 200;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 // Anatomical body parts built from lofted cross-sections (not cylinders), plus the soft-tissue
 // system that makes the face, belly, chest and flanks jiggle, swell and bruise.
+// Proportions follow a lean MMA athlete: broad shoulders, tight waist, defined muscle.
 const V3 = THREE.Vector3;
 const mixf = (a, b, t) => a + (b - a) * t;
 const gau = (d2, s) => Math.exp(-d2 / (s * s));
@@ -18,7 +19,6 @@ function table(t, tb) {
   return tb[tb.length - 1][1];
 }
 
-// A tube along Y in [-0.5, 0.5] with an elliptical cross-section that changes along its length
 export function loft(fn, n = 16, m = 22) {
   const pos = [], idx = [];
   for (let i = 0; i <= n; i++) {
@@ -47,23 +47,22 @@ export function loft(fn, n = 16, m = 22) {
   return g;
 }
 
-// Limbs: deltoid-to-biceps, brachioradialis, quads and calves are real bulges in the profile
+// Limbs: deltoid-to-biceps, brachioradialis, sweeping quads and diamond calves are real bulges in the profile
 export const limbGeo = {
-  upperArm: () => loft(t => { const r = mixf(0.066, 0.047, t) + bump(t, 0.4, 0.22, 0.016); return { rx: r, rz: r * 0.94 }; }, 14, 20),
-  forearm: () => loft(t => { const r = mixf(0.052, 0.036, t) + bump(t, 0.22, 0.2, 0.011); return { rx: r, rz: r * 0.9 }; }, 14, 20),
-  thigh: () => loft(t => { const r = mixf(0.106, 0.066, t) + bump(t, 0.4, 0.26, 0.018); return { rx: r, rz: r * 0.94 }; }, 16, 22),
-  shin: () => loft(t => { const r = mixf(0.068, 0.04, t) + bump(t, 0.24, 0.2, 0.016); return { rx: r, rz: r * 0.92 }; }, 16, 20),
-  neck: () => loft(t => ({ rx: mixf(0.07, 0.056, t), rz: mixf(0.064, 0.052, t) }), 6, 18)
+  upperArm: () => loft(t => { const r = mixf(0.062, 0.043, t) + bump(t, 0.38, 0.2, 0.022); return { rx: r, rz: r * 0.92 }; }, 14, 22),
+  forearm: () => loft(t => { const r = mixf(0.05, 0.033, t) + bump(t, 0.2, 0.2, 0.015); return { rx: r, rz: r * 0.88 }; }, 14, 22),
+  thigh: () => loft(t => { const r = mixf(0.1, 0.062, t) + bump(t, 0.38, 0.26, 0.024); return { rx: r, rz: r * 0.93 }; }, 16, 24),
+  shin: () => loft(t => { const r = mixf(0.064, 0.037, t) + bump(t, 0.24, 0.18, 0.02); return { rx: r, rz: r * 0.9 }; }, 16, 22),
+  neck: () => loft(t => ({ rx: mixf(0.074, 0.058, t), rz: mixf(0.066, 0.054, t) }), 6, 18)
 };
 
-// Soft-tissue regions: c = centre (geometry space), s = radius, k/c2 = spring stiffness and damping
 export const TORSO_DEFS = [
   { name: 'belly', c: [0, 0.1, 0.11], s: 0.12, k: 240, c2: 8 },
   { name: 'chestL', c: [0.11, 0.43, 0.12], s: 0.1, k: 380, c2: 10 },
   { name: 'chestR', c: [-0.11, 0.43, 0.12], s: 0.1, k: 380, c2: 10 },
-  { name: 'flankL', c: [0.19, 0.1, 0], s: 0.09, k: 300, c2: 9 },
-  { name: 'flankR', c: [-0.19, 0.1, 0], s: 0.09, k: 300, c2: 9 },
-  { name: 'liver', c: [-0.15, 0.14, 0.09], s: 0.08, k: 280, c2: 8 }
+  { name: 'flankL', c: [0.17, 0.1, 0], s: 0.09, k: 300, c2: 9 },
+  { name: 'flankR', c: [-0.17, 0.1, 0], s: 0.09, k: 300, c2: 9 },
+  { name: 'liver', c: [-0.14, 0.14, 0.09], s: 0.08, k: 280, c2: 8 }
 ];
 export const HEAD_DEFS = [
   { name: 'jaw', c: [0, -0.095, 0.08], s: 0.075, k: 360, c2: 9 },
@@ -74,31 +73,33 @@ export const HEAD_DEFS = [
   { name: 'nose', c: [0, -0.015, 0.125], s: 0.035, k: 600, c2: 14 }
 ];
 
-// Torso from hips to neck base: V-taper, ribcage, pecs, abs, lats, spine, plus fat on the belly and flanks.
-// Vertex colours carry baked shadow in the creases.
-export function buildTorso(fat = 0.2) {
-  const RX = [[0, 0.2], [0.14, 0.178], [0.3, 0.166 + fat * 0.04], [0.5, 0.19], [0.72, 0.245], [0.88, 0.27], [1, 0.13]];
-  const RZ = [[0, 0.12], [0.14, 0.115], [0.3, 0.108 + fat * 0.03], [0.5, 0.12], [0.72, 0.135], [0.88, 0.112], [1, 0.09]];
-  const geo = loft(t => ({ rx: table(t, RX), rz: table(t, RZ) }), 30, 40);
+// Torso from hips to neck base: V-taper, ribcage, pecs, abs, serratus, lats, traps, spine, plus fat.
+export function buildTorso(fat = 0.12) {
+  const RX = [[0, 0.185], [0.14, 0.158], [0.3, 0.142 + fat * 0.04], [0.5, 0.18], [0.72, 0.255], [0.88, 0.285], [1, 0.13]];
+  const RZ = [[0, 0.115], [0.14, 0.108], [0.3, 0.1 + fat * 0.03], [0.5, 0.115], [0.72, 0.13], [0.88, 0.105], [1, 0.085]];
+  const geo = loft(t => ({ rx: table(t, RX), rz: table(t, RZ) }), 32, 42);
   const p = geo.attributes.position, col = new Float32Array(p.count * 3).fill(1);
   for (let i = 0; i < p.count; i++) {
-    let x = p.getX(i), z = p.getZ(i);
-    const y = -0.09 + (p.getY(i) + 0.5) * 0.71;
+    let x = p.getX(i), z = p.getZ(i), yy = p.getY(i);
+    let y = -0.09 + (yy + 0.5) * 0.71;
     const front = z > 0 ? 1 : 0, back = 1 - front, sx = x < 0 ? -1 : 1, ax = Math.abs(x);
     let dz = 0, dx = 0, groove = 0;
-    dz += 0.022 * gau((ax - 0.11) ** 2 + (y - 0.43) ** 2, 0.075) * front;                                  // pecs
-    groove += 0.006 * gau((y - 0.372) ** 2, 0.014) * (ax < 0.17 ? 1 : 0) * front;                          // pec line
-    if (y < 0.31 && y > -0.03 && ax < 0.11) {                                                               // abs
-      groove += 0.006 * gau(x * x, 0.012) * front;
-      [0.045, 0.115, 0.185, 0.255].forEach(y0 => { groove += 0.005 * gau((y - y0) ** 2, 0.012) * front; });
+    dz += 0.03 * gau((ax - 0.11) ** 2 + (y - 0.43) ** 2, 0.075) * front;                                   // pecs
+    groove += 0.008 * gau((y - 0.372) ** 2, 0.014) * (ax < 0.17 ? 1 : 0) * front;                           // pec line
+    if (y < 0.31 && y > -0.03 && ax < 0.11) {                                                                // abs
+      groove += 0.008 * gau(x * x, 0.012) * front;
+      [0.045, 0.115, 0.185, 0.255].forEach(y0 => { groove += 0.007 * gau((y - y0) ** 2, 0.011) * front; });
     }
-    dx += sx * 0.006 * Math.max(0, Math.sin(y * 150)) * gau((ax - 0.19) ** 2, 0.06) * gau((y - 0.32) ** 2, 0.1);   // ribs
-    dx += sx * 0.022 * gau((y - 0.38) ** 2, 0.1) * back * gau((ax - 0.2) ** 2, 0.12);                       // lats
-    const spine = 0.006 * gau(x * x, 0.012) * back;
-    dz += fat * 0.04 * gau((y - 0.07) ** 2, 0.09) * gau(x * x, 0.15) * front;                               // belly
-    dx += sx * fat * 0.03 * gau((y - 0.1) ** 2, 0.08);                                                      // love handles
-    p.setXYZ(i, x + dx, y, z + dz - groove + spine);
-    const ao = 1 - clamp((groove + spine) * 26, 0, 0.38);
+    // serratus and obliques: diagonal ridges along the lower ribs and the V into the hips
+    dx += sx * 0.01 * Math.max(0, Math.sin(y * 150)) * gau((ax - 0.175) ** 2, 0.06) * gau((y - 0.3) ** 2, 0.1);
+    groove += 0.005 * gau((ax - 0.115 + (0.15 - y) * 0.5) ** 2, 0.02) * gau((y - 0.04) ** 2, 0.08) * front;
+    dx += sx * 0.03 * gau((y - 0.38) ** 2, 0.1) * back * gau((ax - 0.2) ** 2, 0.12);                        // lats
+    const spine = 0.008 * gau(x * x, 0.012) * back;
+    dz += fat * 0.04 * gau((y - 0.07) ** 2, 0.09) * gau(x * x, 0.15) * front;                                // belly fat
+    dx += sx * fat * 0.03 * gau((y - 0.1) ** 2, 0.08);                                                       // love handles
+    const trap = 0.022 * gau((ax - 0.1) ** 2, 0.07) * gau((y - 0.57) ** 2, 0.05);                            // trapezius slope
+    p.setXYZ(i, x + dx, y + trap, z + dz - groove + spine);
+    const ao = 1 - clamp((groove + spine) * 24, 0, 0.4);
     col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = ao;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -106,23 +107,22 @@ export function buildTorso(fat = 0.2) {
   return geo;
 }
 
-// Head centred on the origin (front = +Z): skull, brow ridge, cheekbones, nose, sockets, lips and chin
 export function buildHead() {
   const geo = new THREE.SphereGeometry(1, 48, 32), p = geo.attributes.position;
   const col = new Float32Array(p.count * 3).fill(1);
   for (let i = 0; i < p.count; i++) {
     const ux = p.getX(i), uy = p.getY(i), uz = p.getZ(i);
     let X = ux * 0.115, Y = uy * 0.14, Z = uz * 0.125;
-    if (uy < -0.05) { const k = clamp(-uy - 0.05, 0, 1); X *= 1 - 0.3 * k; Y *= 1 + 0.08 * k; }
+    if (uy < -0.05) { const k = clamp(-uy - 0.05, 0, 1); X *= 1 - 0.34 * k; Y *= 1 + 0.08 * k; }
     const f = uz > 0 ? clamp(uz * 1.5, 0, 1) : 0;
     let dZ = 0;
-    dZ += 0.018 * gau(X * X + (Y + 0.118) ** 2, 0.04);
-    dZ += 0.009 * gau((Math.abs(X) - 0.066) ** 2 + Y * Y, 0.04);
-    dZ += 0.013 * gau((Y - 0.058) ** 2, 0.026) * (Math.abs(X) < 0.095 ? 1 : 0.3);
+    dZ += 0.02 * gau(X * X + (Y + 0.118) ** 2, 0.04);
+    dZ += 0.011 * gau((Math.abs(X) - 0.066) ** 2 + Y * Y, 0.04);
+    dZ += 0.016 * gau((Y - 0.058) ** 2, 0.026) * (Math.abs(X) < 0.095 ? 1 : 0.3);
     dZ += 0.032 * gau(X * X * 3 + (Y + 0.012) ** 2, 0.032);
     dZ += 0.012 * gau(X * X + (Y + 0.045) ** 2, 0.02);
     dZ += 0.005 * gau(X * X * 0.6 + (Y + 0.092) ** 2, 0.02);
-    const sock = 0.009 * gau((Math.abs(X) - 0.043) ** 2 + (Y - 0.035) ** 2, 0.022);
+    const sock = 0.01 * gau((Math.abs(X) - 0.043) ** 2 + (Y - 0.035) ** 2, 0.022);
     const mouth = 0.004 * gau((Y + 0.077) ** 2, 0.008) * (Math.abs(X) < 0.03 ? 1 : 0.4);
     Z += (dZ - sock - mouth) * f;
     p.setXYZ(i, X, Y, Z);
@@ -134,7 +134,6 @@ export function buildHead() {
   return geo;
 }
 
-// Spring-driven soft tissue on top of a mesh: each region wobbles, can swell, bruise and bleed
 export class Soft {
   constructor(geo, defs) {
     this.geo = geo;

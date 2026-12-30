@@ -12,8 +12,7 @@ export const punchDuration = (type, f) => PUNCHES[type].dur * (1.3 - f.stats.spe
 
 const TARGETS = [['head', 0.33, 'head'], ['chest', 0.4, 'body'], ['abs', 0.34, 'body']];
 
-// Tracks the glove against the opponent through the strike and returns the contact at the closest
-// approach. The contact records where the glove touched: that decides how the head rotates.
+// Tracks the glove against the opponent through the strike and returns the contact at the closest approach.
 export function checkContact(att, def, p, V3) {
   if (p.hit) return null;
   const h = p.side === 1 ? 'l' : 'r';
@@ -40,15 +39,17 @@ export function checkContact(att, def, p, V3) {
 }
 
 // Damage comes from real glove speed, how squarely it landed, where, and how fresh the attacker is.
-// Knockouts are physics: a clean, unblocked punch to the chin rotates the head. How fast it rotates
-// (leverage x glove speed x power) decides between a buzz, a stumble, a freeze or lights out.
-// Body shots: a hard shot to the right side under the ribs is a liver shot, other heavy ones are gut shots.
+// A clean, unblocked punch to the chin rotates the head: leverage x glove speed x power decides between
+// a buzz, a stumble, a freeze or lights out. Heavy body shots: liver shot (right side under the ribs) or gut shot.
+// Everything reacts along the real direction the glove was travelling.
 export function applyHit(att, def, p, c) {
   const speedF = clamp(0.35 + c.speed / 6, 0.5, 1.6);
   const clean = 0.55 * c.align + 0.45 * (1 - c.k);
   const cleanF = 0.35 + 0.65 * clean;
   const staF = 0.5 + 0.5 * att.stamina / 100;
   const head = c.region === 'head';
+  const gv = att.gvel[p.side === 1 ? 'l' : 'r'];
+  const vdir = gv.lengthSq() > 0.25 ? gv.clone().normalize() : att.fwd.clone();
   let dmg = PUNCHES[p.type].dmg * (0.7 + att.stats.power / 150) * speedF * cleanF * (1 - def.stats.defense / 400) * staF;
   if (p.type === 'overhand' && clean > 0.65) dmg *= 1.3;
   if (def.grace > 0) dmg *= 0.3;
@@ -65,30 +66,31 @@ export function applyHit(att, def, p, c) {
     def.hp = Math.max(1, def.hp - taken);
     def.stamina = Math.max(0, def.stamina - dmg * cov * 0.9);
     def.stagger = Math.max(def.stagger, 0.08);
-    def.hurt(dmg * 0.35);
-    def.vx += att.dir * Math.min(0.5, dmg * 0.03);
-    return { kind: cov > 0.6 ? 'block' : 'partial', dmg: taken, ko: false, down: false, tko: false, react: null, S: 0, power: 0, speedF, clean };
+    def.hurt(dmg * 0.35, vdir);
+    def.vel.addScaledVector(att.fwd, Math.min(0.5, dmg * 0.03));
+    return { kind: cov > 0.6 ? 'block' : 'partial', dmg: taken, ko: false, down: false, tko: false, react: null, S: 0, power: 0, speedF, clean, vdir };
   }
 
   def.stamina = Math.max(0, def.stamina - dmg * (head ? 0.7 : 0.9));
   def.hp = Math.max(0, def.hp - dmg);
   if (head) def.headDmg += dmg;
   def.stagger = clamp(0.15 + dmg / 60, 0.2, 0.5);
-  def.hurt(dmg);
-  def.vx += att.dir * Math.min(0.8, dmg * 0.05);
+  def.hurt(dmg, vdir);
+  def.vel.addScaledVector(att.fwd, Math.min(0.8, dmg * 0.05));
 
   const power = dmg * speedF * (head ? 1.15 : 0.8);
   const off = c.off || { x: 0, y: 0, z: 0 };
+  // sideways offset of the glove across the defender's body: + = his right side, - = his left
+  const lat = off.x * -def.fwd.z + off.z * def.fwd.x;
   let react = null, S = 0;
   if (def.grace <= 0 && !def.down && !def.rx) {
     if (head && clean > 0.6) {
-      // chin leverage: low and off-centre hits spin the head fastest
-      const rot = Math.min(2.2, Math.abs(off.z) * 9 + Math.max(0, -off.y) * 7 + 0.35);
+      const rot = Math.min(2.2, Math.abs(lat) * 9 + Math.max(0, -off.y) * 7 + 0.35);
       S = rot * speedF * (0.7 + att.stats.power / 150) * staF * (0.6 + 0.4 * cleanF) * (1 + (100 - def.hp) / 160) * (1 + (100 - def.stamina) / 250);
       react = S >= 2.5 ? 'sleep' : S >= 1.9 ? 'freeze' : S >= 1.4 ? 'stumble' : S >= 0.9 ? 'buzz' : null;
     } else if (!head && clean > 0.5) {
-      const bp = dmg * speedF, rightSide = off.z * def.dir > 0.03;
-      if (c.pt === 'abs' && rightSide && off.y <= 0.06 && bp >= 7) react = 'liver';
+      const bp = dmg * speedF;
+      if (c.pt === 'abs' && lat > 0.03 && off.y <= 0.06 && bp >= 7) react = 'liver';
       else if (bp >= 8) react = 'gut';
     }
   }
@@ -101,5 +103,5 @@ export function applyHit(att, def, p, c) {
   }
   const crit = clean > 0.7 && speedF > 1.1 && dmg >= 8;
   const kind = crit || (head && (react === 'sleep' || react === 'freeze' || react === 'stumble')) ? 'critical' : head ? (clean > 0.5 ? 'clean' : 'glance') : 'body';
-  return { kind, dmg, ko, down, tko, react, S, power, speedF, clean };
+  return { kind, dmg, ko, down, tko, react, S, power, speedF, clean, vdir };
 }

@@ -6,7 +6,7 @@ const sector = (a1, a2, r0, r1) => `M ${pt(a1, r1)} A ${r1} ${r1} 0 0 1 ${pt(a2,
 const ARCS = { right: [-45, 45], bottom: [45, 135], left: [135, 225], top: [225, 315] };
 const LABEL = { right: [76, 50], left: [24, 50], top: [50, 22], bottom: [50, 78] };
 
-function makePad(cls, names, inner, centerText, change) {
+function makePad(cls, names, inner, centerText, change, analog) {
   const el = document.createElement('div');
   el.className = 'pad ' + cls;
   el.innerHTML = `<svg viewBox='0 0 100 100'>${Object.entries(ARCS).map(([k, [a, b]]) =>
@@ -16,6 +16,7 @@ function makePad(cls, names, inner, centerText, change) {
   const pick = e => {
     const r = el.getBoundingClientRect();
     const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+    if (analog) analog(clampN(dx / (r.width / 2)), clampN(dy / (r.height / 2)));
     if (Math.hypot(dx, dy) / (r.width / 2) < inner / 50) return centerText ? 'center' : null;
     return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
   };
@@ -30,32 +31,40 @@ function makePad(cls, names, inner, centerText, change) {
   };
   el.onpointerdown = e => { if (pid !== null) return; pid = e.pointerId; el.setPointerCapture(pid); set(pick(e)); e.preventDefault(); };
   el.onpointermove = e => { if (e.pointerId === pid) set(pick(e)); };
-  const end = e => { if (e.pointerId === pid) { pid = null; set(null); } };
+  const end = e => { if (e.pointerId === pid) { pid = null; if (analog) analog(0, 0); set(null); } };
   el.onpointerup = end;
   el.onpointercancel = end;
   return el;
 }
+const clampN = v => Math.max(-1, Math.min(1, v));
 
 export function mountControls(parent) {
-  const input = { dir: null, lean: 0, block: false, onPunch() {}, onDash() {}, onPush() {} };
-  const DIR = { right: 'forward', left: 'back', top: 'up', bottom: 'down' };
+  // mv: analog movement from the left pad (x = toward / away from the opponent, y = circle left / right)
+  const input = { dir: null, mv: { x: 0, y: 0 }, lean: 0, block: false, onPunch() {}, onDash() {}, onPush() {} };
+  const DIR = { right: 'forward', left: 'back' };
   const PUNCH = { top: 'hookRight', right: 'jabRight', bottom: 'hookLeft', left: 'jabLeft' };
   const last = {};
 
-  const leftPad = makePad('left', { right: 'FWD', left: 'BACK', top: 'UP', bottom: 'DOWN' }, 14, '', key => {
-    input.dir = DIR[key] || null;
+  // The left thumb walks the fighter anywhere. Pushing right out to the top or bottom edge also acts as UP / DOWN for punches.
+  const analogL = (nx, ny) => {
+    const r = Math.hypot(nx, ny);
+    if (r < 0.28) { input.mv.x = 0; input.mv.y = 0; input.dir = null; return; }
+    input.mv.x = nx; input.mv.y = ny;
+    if (Math.abs(nx) > Math.abs(ny)) input.dir = nx > 0 ? 'forward' : 'back';
+    else input.dir = r > 0.7 ? (ny > 0 ? 'down' : 'up') : null;
+  };
+  const leftPad = makePad('left', { right: 'FWD', left: 'BACK', top: 'LEFT', bottom: 'RIGHT' }, 14, '', key => {
     if (key === 'right' || key === 'left') {
       const n = performance.now();
       if (n - (last[key] || 0) < 260) input.onDash(DIR[key]);
       last[key] = n;
     }
-  });
+  }, analogL);
   const rightPad = makePad('right', { top: 'R HOOK', right: 'R JAB', bottom: 'L HOOK', left: 'L JAB' }, 18, 'BLOCK', key => {
     input.block = key === 'center';
     if (PUNCH[key]) input.onPunch(PUNCH[key]);
   });
 
-  // Dodges: LEAN BACK (Ali pull-back) and ROLL (Dempsey roll). Hold UP or DOWN on the left pad to weave side to side.
   const leanBtn = (cls, label, v) => {
     const b = document.createElement('div');
     b.className = 'lean ' + cls;
@@ -69,7 +78,6 @@ export function mountControls(parent) {
   const leanL = leanBtn('l', 'LEAN<br>BACK', 1);
   const leanR = leanBtn('r', 'ROLL', -1);
 
-  // Push button, next to the left lean: shoves the opponent back to make space
   const pushBtn = document.createElement('div');
   pushBtn.className = 'push';
   pushBtn.textContent = 'PUSH';
@@ -86,6 +94,8 @@ export function mountControls(parent) {
   const held = new Set();
   const refresh = () => {
     input.dir = held.has('forward') ? 'forward' : held.has('back') ? 'back' : held.has('up') ? 'up' : held.has('down') ? 'down' : null;
+    input.mv.x = held.has('forward') ? 1 : held.has('back') ? -1 : 0;
+    input.mv.y = held.has('up') ? -1 : held.has('down') ? 1 : 0;
     input.block = held.has('block');
   };
   const onKeyDown = e => {
