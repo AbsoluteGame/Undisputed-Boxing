@@ -7,6 +7,7 @@ import { Fighter } from '../game/fighter.js';
 import { attachAccessories } from '../game/accessories3d.js';
 import { Bot } from '../game/bot.js';
 import { PUNCHES, punchDuration, checkContact, applyHit } from '../game/combat.js';
+import { collide } from '../game/collide.js';
 import { moveFor } from '../game/moveSet.js';
 import { mountControls } from '../ui/touchControls.js';
 import { checkUnlocks } from '../data/achievements.js';
@@ -16,7 +17,8 @@ import { sfx } from '../core/audio.js';
 const BONUS = { easy: 0, medium: 20, hard: 50, pro: 100 };
 const BOT_ACC = { easy: [], medium: ['sweatband'], hard: ['bandana', 'spikes'], pro: ['halo', 'aura_gold'] };
 const BOT_FAT = { easy: 0.45, medium: 0.25, hard: 0.1, pro: 0.04 };
-const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss', push: 'Pushed back' };
+const BOT_TAT = { easy: 0, medium: 1, hard: 2, pro: 2 };
+const LABEL = { critical: 'Critical damage', clean: 'Full power', glance: 'Weak hit', body: 'Body shot', block: 'Guard', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss', push: 'Pushed back' };
 const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss', push: 'block' };
 const REACT_TXT = { buzz: 'Buzzed', freeze: 'Frozen', stumble: 'Stumbling', sleep: 'Lights out', liver: 'Liver shot', gut: 'Gut shot' };
 const BIG = ['sleep', 'freeze', 'stumble', 'liver'];
@@ -63,8 +65,8 @@ export const match = {
 
     const lv = Math.min(profile.level, 20);
     const base = 45 + lv * 2;
-    const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, fat: 0.1, stats: { power: base, speed: base, defense: base, stamina: base } });
-    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, fat: training ? 0.25 : (BOT_FAT[diff] || 0.25), stats: bd.stats, trunks: training ? 0x666666 : 0x2a6fd6, glove: training ? 0x888888 : 0x2a6fd6 });
+    const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, fat: 0.1, tattoo: 1, stats: { power: base, speed: base, defense: base, stamina: base } });
+    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, fat: training ? 0.25 : (BOT_FAT[diff] || 0.25), tattoo: training ? 0 : (BOT_TAT[diff] || 0), stats: bd.stats, trunks: training ? 0x666666 : 0x2a6fd6, glove: training ? 0x888888 : 0x2a6fd6 });
     player.setYaw(Math.PI / 2); player.root.position.set(-1.4, 0, 0);
     foe.setYaw(-Math.PI / 2); foe.root.position.set(1.4, 0, 0);
     world.scene.add(player.root, foe.root);
@@ -85,7 +87,7 @@ export const match = {
     const V3 = THREE.Vector3;
     const camTarget = new V3(-4, 1.9, 0.65), headV = new V3(), look = new V3(0, 1.35, 0), _v = new V3(), hitV = new V3(), pelV = new V3();
     const _s = new V3(), _to = new V3(), _off = new V3();
-    const side = (f, out) => out.set(-f.z, 0, f.x);   // the fighter's right-hand side on the floor
+    const side = (f, out) => out.set(-f.z, 0, f.x);
     const planar = (a, b) => Math.hypot(a.root.position.x - b.root.position.x, a.root.position.z - b.root.position.z);
 
     // ---- Moveable camera: drag anywhere on the arena to orbit; it drifts back behind you when you let go ----
@@ -293,14 +295,14 @@ export const match = {
       sfx.block();
     };
 
+    // Mash to wake up. The bar is allowed to reach 1 before it decays (the old order made it fall just short, so it never completed).
     const wakeTap = () => {
-      if (state === 'down' && downInfo && downInfo.f === player) downInfo.bar = Math.min(1, downInfo.bar + 1 / downInfo.N);
+      if (state === 'down' && downInfo && downInfo.f === player) downInfo.bar = Math.min(1.2, downInfo.bar + 1 / downInfo.N);
     };
     $('wake').onpointerdown = e => { wakeTap(); e.preventDefault(); };
     keyHandler = e => { if (!e.repeat) wakeTap(); };
     addEventListener('keydown', keyHandler);
 
-    // keep fighters inside the ring and apart from each other, anywhere on the floor
     const constrain = () => {
       [player, foe].forEach(f => {
         f.root.position.x = clamp(f.root.position.x, -4.3, 4.3);
@@ -313,8 +315,10 @@ export const match = {
         const push = (0.75 - d) / 2, nx = dx / d, nz = dz / d;
         player.root.position.x -= nx * push; player.root.position.z -= nz * push;
         foe.root.position.x += nx * push; foe.root.position.z += nz * push;
-        if (player.vel.x * nx + player.vel.z * nz > 0) { player.vel.x -= nx * (player.vel.x * nx + player.vel.z * nz); player.vel.z -= nz * (player.vel.x * nx + player.vel.z * nz); }
-        if (foe.vel.x * nx + foe.vel.z * nz < 0) { const dp = foe.vel.x * nx + foe.vel.z * nz; foe.vel.x -= nx * dp; foe.vel.z -= nz * dp; }
+        const pp = player.vel.x * nx + player.vel.z * nz;
+        if (pp > 0) { player.vel.x -= nx * pp; player.vel.z -= nz * pp; }
+        const fp = foe.vel.x * nx + foe.vel.z * nz;
+        if (fp < 0) { foe.vel.x -= nx * fp; foe.vel.z -= nz * fp; }
       }
     };
 
@@ -325,23 +329,34 @@ export const match = {
       sfx.ring();
     }
 
-    // ---- A landed punch ----
+    // A glove ran into the other fighter's arms or gloves: that is blocked by real contact, not a block roll
+    function onGuard(evs) {
+      for (const ev of evs) {
+        if (state !== 'fight') continue;
+        popup(ev.def === player ? 'L' : 'R', 'block');
+        sfx.block();
+        emit(ev.pos, 5, { ...SPARK, color: 0x5ac8fa });
+        ringAt(ev.pos, false);
+        ev.def.stamina = Math.max(0, ev.def.stamina - ev.speed * 1.2);
+        ev.def.hurt(ev.speed * 0.35, ev.att.fwd);
+        shake = Math.max(shake, 0.5);
+        hitStop = Math.max(hitStop, 0.03);
+      }
+    }
+
+    // ---- A landed punch (the glove really reached the head or body) ----
     function onHit(att, def, p, c) {
       const r = applyHit(att, def, p, c);
       if (training) {
         def.hp = 100; def.stamina = 100; def.down = false; def.downs = 0; r.ko = false; r.down = false; r.react = null;
         if (att === player) { tHits++; tMax = Math.max(tMax, Math.round(c.speed * 3.6)); }
         if (def.isBag) bag.w += r.dmg * 0.05 + c.speed * 0.15;
-      } else if (def === player && r.kind !== 'block' && r.kind !== 'partial') tookHit = true;
+      } else if (def === player) tookHit = true;
       popup(def === player ? 'L' : 'R', r.kind, r.dmg, training && att === player ? Math.round(c.speed * 3.6) + ' km/h' : (r.react ? REACT_TXT[r.react] : null));
       def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
       const f = att.fwd;
-      if (r.kind === 'block' || r.kind === 'partial') {
-        sfx.block();
-        emit(hitV, 4, { ...SPARK, color: 0x5ac8fa });
-        return;
-      }
       def.impact(c.pos, r.vdir, r.dmg, c);   // the tissue under the glove wobbles, swells and bruises
+      att.recoil(r.vdir, r.dmg);
       ringAt(c.pos, r.kind === 'critical');
       sfx.hit(r.dmg / 8);
       emit(hitV, r.kind === 'critical' ? 14 : 7, { ...SPARK, color: r.kind === 'critical' ? 0xff5a2a : 0xffffff });
@@ -365,7 +380,7 @@ export const match = {
       hitStop = clamp(0.03 + r.dmg * 0.004 + (r.kind === 'critical' ? 0.04 : 0), 0.03, 0.14);
       fovKick = r.kind === 'critical' ? 3 : 1.2;
       if (training) return;
-      // The reaction is chosen by the physics of the punch; its length and violence scale with the force
+      // the reaction is chosen by the physics of the punch; its length and violence scale with the force
       if (r.ko) def.startFall(clamp(r.power / 10, 0.6, 2));
       else if (r.react) def.react(r.react, clamp((r.S || r.power / 12) / 1.5, 0.6, 2));
       const big = r.ko || BIG.includes(r.react) || (r.react === 'gut' && r.dmg > 9);
@@ -489,7 +504,7 @@ export const match = {
       showTitle();
     }
 
-    // ---- Knockout: slow-motion collapse with an orbiting camera, two replays, title ----
+    // ---- Knockout: slow-motion fall with an orbiting camera, two replays, title ----
     function beginKO(att, def, tko) {
       state = 'ko';
       koWinner = att; koLoser = def;
@@ -620,7 +635,6 @@ export const match = {
       const stam = 0.55 + 0.45 * player.stamina / 100;
       const bagMode = training && tTarget === 'bag';
 
-      // both fighters keep facing each other (or the bag)
       const tgtX = bagMode ? bagG.position.x : foe.root.position.x, tgtZ = bagMode ? bagG.position.z : foe.root.position.z;
       player.faceToward(tgtX, tgtZ, sdt);
       if (!bagMode) foe.faceToward(player.root.position.x, player.root.position.z, sdt);
@@ -628,8 +642,6 @@ export const match = {
       if (fighting && !player.down) {
         const sl = player.punch || player.stagger > 0.15 ? 0.5 : 1;
         const mode = controls.lean === 1 ? 'back' : controls.lean === -1 ? 'roll' : null;
-        // The left thumb walks you anywhere: toward / away from the opponent and circling around him.
-        // Holding LEAN BACK or ROLL turns UP / DOWN into a side-to-side weave instead.
         const sp = (0.8 + player.stats.speed / 250) * sl * stam;
         const fsp = controls.mv.x * 2.2 * sp, ssp = mode ? 0 : -controls.mv.y * 1.9 * sp;
         const f = player.fwd;
@@ -642,6 +654,7 @@ export const match = {
           player.leanT = 0;
           player.crouchT = 0;
         }
+        // the guard is a stance: hands up. What it stops is decided by the arms really being in the way (collisions).
         player.blocking = controls.block && !player.punch;
       } else if (!player.down) {
         player.want.set(0, 0, 0);
@@ -666,14 +679,16 @@ export const match = {
         const di = downInfo;
         di.time += dt;
         if (di.f === foe) di.bar += di.rate * dt / di.N * (0.7 + Math.random() * 0.6);
-        di.bar = Math.max(0, di.bar - 0.05 * di.d * dt);
         const away = planar(di.att, di.f);
         if (away < 2.4) di.att.want.copy(di.att.fwd).multiplyScalar(-1.6); else di.att.want.set(0, 0, 0);
         di.f.want.set(0, 0, 0);
-        $('wkBar').style.width = (di.bar * 100) + '%';
-        $('wkN').textContent = Math.max(0, Math.ceil(di.T - di.time));
         if (di.bar >= 1) wakeSuccess();
-        else if (di.time >= di.T) wakeFail();
+        else {
+          di.bar = Math.max(0, di.bar - 0.05 * di.d * dt);
+          $('wkBar').style.width = (clamp(di.bar, 0, 1) * 100) + '%';
+          $('wkN').textContent = Math.max(0, Math.ceil(di.T - di.time));
+          if (di.time >= di.T) wakeFail();
+        }
       }
       if (state === 'getup') {
         getupT += dt;
@@ -686,6 +701,12 @@ export const match = {
       player.update(sdt);
       foe.update(sdt);
       constrain();
+      player.root.updateMatrixWorld(true);
+      foe.root.updateMatrixWorld(true);
+      // real contact between gloves, forearms and upper arms
+      if (!bagMode && !player.down && !foe.down) onGuard(collide(player, foe));
+      player.render();
+      foe.render();
       player.root.updateMatrixWorld(true);
       foe.root.updateMatrixWorld(true);
       player.trackGloves(sdt);
@@ -718,7 +739,7 @@ export const match = {
               def.stamina = Math.min(100, def.stamina + 6);
               def.counter = 1.2;
               if (def === player && !training) profile.st.dodges++;
-            } else if (att === player) popup('L', 'miss');
+            } else if (att === player && !lp.resisted) popup('L', 'miss');
           }
         }
       });
@@ -765,7 +786,6 @@ export const match = {
       }
 
       if (state === 'cutB' && cutd) {
-        // Close-up on the impact point, drifting around it so the jiggle reads
         cutd.def.pointWorld(cutd.focus, headV);
         const f = cutd.att.fwd, th = 0.3 + cutd.b * 0.25;
         side(f, _s);
@@ -789,7 +809,7 @@ export const match = {
         cam.updateProjectionMatrix();
         cam.lookAt(look);
       } else {
-        // Third person, behind your fighter and slightly to his right, looking past him at the opponent.
+        // Third person: behind your fighter and slightly to his right, looking past him at the opponent.
         // Drag to orbit; it drifts back behind you after a moment.
         camIdle += dt;
         if (camIdle > 2.5) { const k = Math.exp(-dt * 0.9); camYawO *= k; camPitchO *= k; }
