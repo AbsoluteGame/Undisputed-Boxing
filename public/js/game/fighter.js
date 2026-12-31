@@ -11,26 +11,27 @@ const mix = (a, b, t) => a + (b - a) * t;
 const ARM = 0.34, LEG = 0.46, STANCE = -0.55, GC = 0.1, SUB = 1 / 120;
 const LUNGE = { jab: 1.0, cross: 1.3, hook: 1.0, uppercut: 0.8, overhand: 1.6 };
 const PUSHZ = { jab: 0.12, cross: 0.14, hook: 0.1, uppercut: 0.08, overhand: 0.16 };
-// [wind-up ends, body coils back by, glove pulled back by, strike ends, hold ends]
+// [wind-up ends, body coils back by, glove pulled back by, strike ends, hold ends] (all as a share of the punch time)
 const WIND = {
-  jab: [0.12, 0.35, 0.1, 0.44, 0.68],
-  cross: [0.22, 0.45, 0.18, 0.52, 0.62],
-  hook: [0.3, 0.6, 0.3, 0.52, 0.6],
-  uppercut: [0.26, 0.5, 0.2, 0.52, 0.6],
-  overhand: [0.38, 0.8, 0.4, 0.54, 0.62]
+  jab: [0.1, 0.3, 0.1, 0.36, 0.55],
+  cross: [0.18, 0.45, 0.16, 0.44, 0.55],
+  hook: [0.24, 0.6, 0.26, 0.46, 0.56],
+  uppercut: [0.22, 0.5, 0.18, 0.46, 0.56],
+  overhand: [0.32, 0.8, 0.36, 0.48, 0.58]
 };
 const _a = new V3(), _d = new V3(), _p = new V3(), _v = new V3(), _o = new V3(), _u = new V3();
 const _l = new V3(), _f = new V3(), _h = new V3(), _g = new V3(), _k = new V3();
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion();
 
 // ---- Active ragdoll skeleton -------------------------------------------------
-// 16 joints (particles) joined by fixed-length bones, with gravity and floor contact. Soft muscles
-// pull each joint toward the animated pose. A balance controller keeps the body upright over its
-// feet. Hits push the joints along the real direction of the punch, and the reactions (buzzed, frozen,
-// stumbling, sleeping, liver-shot kneel, gut-shot crouch) change how strongly the muscles hold the pose.
+// 16 joints (particles) joined by fixed-length bones, with gravity and floor contact. Soft muscles pull each
+// joint toward the animated pose; a balance controller keeps the body over its feet. Joints have real limits:
+// elbows and knees only bend the natural way, hips and shoulders only swing so far, the torso is one rigid
+// piece and the neck only bends so much. Knockouts are driven falls (see startFall), not a limp flop.
 const PN = ['P', 'HL', 'HR', 'C', 'N', 'H', 'SL', 'SR', 'EL', 'ER', 'WL', 'WR', 'KL', 'KR', 'AL', 'AR'];
 const I = {};
 PN.forEach((n, i) => { I[n] = i; });
+export { I };
 const PR = { P: 0.14, HL: 0.12, HR: 0.12, C: 0.2, N: 0.08, H: 0.13, SL: 0.1, SR: 0.1, EL: 0.06, ER: 0.06, WL: 0.08, WR: 0.08, KL: 0.08, KR: 0.08, AL: 0.06, AR: 0.06 };
 const PS = { P: 36, HL: 40, HR: 40, C: 28, N: 30, H: 10, SL: 34, SR: 34, EL: 26, ER: 26, WL: 30, WR: 30, KL: 40, KR: 40, AL: 55, AR: 55 };
 const IM = { P: 0.5, HL: 0.5, HR: 0.5, C: 0.4, N: 0.6, H: 1.2, SL: 0.5, SR: 0.5, EL: 1.2, ER: 1.2, WL: 1.4, WR: 1.4, KL: 1, KR: 1, AL: 0.8, AR: 0.8 };
@@ -52,7 +53,8 @@ const LINKS = [];
   [['N', 'H', 0.1404], ['SL', 'EL', ARM], ['EL', 'WL', ARM], ['SR', 'ER', ARM], ['ER', 'WR', ARM], ['HL', 'KL', LEG], ['KL', 'AL', LEG], ['HR', 'KR', LEG], ['KR', 'AR', LEG]]
     .forEach(([a, b, l]) => LINKS.push([I[a], I[b], l]));
 })();
-const MINL = [[I.H, I.C, 0.32], [I.H, I.SL, 0.25], [I.H, I.SR, 0.25]];
+// minimum distances: the neck can only bend so far, elbows and knees can only fold so far
+const MINL = [[I.H, I.C, 0.32], [I.H, I.SL, 0.25], [I.H, I.SR, 0.25], [I.SL, I.WL, 0.2], [I.SR, I.WR, 0.2], [I.HL, I.AL, 0.28], [I.HR, I.AR, 0.28]];
 
 class Spring {
   constructor(k, d, x = 0) { this.k = k; this.d = d; this.x = x; this.v = 0; this.t = x; }
@@ -102,14 +104,14 @@ function bend(s, t, l1, l2, pole) {
 function curve(type, side, u, f) {
   const e = 1 - (1 - u) * (1 - u), ox = f.lean * 0.3, oy = -f.crouch * 0.3;
   switch (type) {
-    case 'jab': return { x: side * 0.1 + ox, y: 1.64 + oy, z: 0.3 + 0.6 * e, twist: -side * 0.45 };
-    case 'cross': return { x: side * 0.03 + ox, y: 1.62 + oy, z: 0.24 + 0.68 * e, twist: -side * 0.9 };
-    case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.4 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.05 };
-    case 'uppercut': return { x: side * 0.1 + ox, y: 1.0 + 0.66 * e + oy, z: 0.3 + 0.36 * e, twist: -side * 0.55 };
+    case 'jab': return { x: side * 0.1 + ox, y: 1.64 + oy, z: 0.3 + 0.62 * e, twist: -side * 0.45 };
+    case 'cross': return { x: side * 0.03 + ox, y: 1.62 + oy, z: 0.24 + 0.7 * e, twist: -side * 0.95 };
+    case 'hook': return { x: side * 0.5 * (1 - u) + ox, y: 1.6 + oy, z: 0.3 + 0.42 * Math.sin(u * Math.PI * 0.75), twist: -side * 1.1 };
+    case 'uppercut': return { x: side * 0.1 + ox, y: 1.0 + 0.68 * e + oy, z: 0.3 + 0.38 * e, twist: -side * 0.6 };
     default: {
       // Overhand: a looping arc out and over the guard, dropping diagonally onto the side of the head
       const arc = Math.sin(Math.PI * (0.15 + 0.85 * u));
-      return { x: side * 0.52 * Math.pow(1 - u, 1.2) + ox, y: 1.58 + 0.34 * arc + oy, z: 0.15 + 0.78 * e, twist: -side * 1.2 };
+      return { x: side * 0.52 * Math.pow(1 - u, 1.2) + ox, y: 1.58 + 0.34 * arc + oy, z: 0.15 + 0.8 * e, twist: -side * 1.25 };
     }
   }
 }
@@ -131,6 +133,7 @@ function punchTarget(p, pr, rest, f, out) {
     out.set(full.x, full.y, full.z);
     tw = full.twist;
   } else {
+    // snap back to guard quickly
     const t = smooth((pr - Hh) / (1 - Hh));
     out.set(full.x, full.y, full.z).lerp(rest, t);
     tw = full.twist * (1 - t);
@@ -144,14 +147,13 @@ function poseHand(pose, side, f) {
 }
 
 export class Fighter {
-  constructor({ skin = '#c68642', guard, accessories = [], stats, trunks = 0xd6372f, glove = 0xd6372f, fat = 0.12 } = {}) {
+  constructor({ skin = '#c68642', guard, accessories = [], stats, trunks = 0xd6372f, glove = 0xd6372f, fat = 0.12, tattoo = 0 } = {}) {
     this.stats = stats || { power: 50, speed: 50, defense: 50, stamina: 50 };
     this.rest = clonePose(GUARD_PRESETS.standard.pose);
     this.guard = guard || clonePose(GUARD_PRESETS.standard.pose);
     this.fat = fat;
     this.hp = 100;
     this.stamina = 100;
-    // facing and movement are free on the ring floor: fwd points at the opponent
     this.fwd = new V3(0, 0, 1);
     this.vel = new V3();
     this.want = new V3();
@@ -160,7 +162,7 @@ export class Fighter {
     this.dodge = null;
     this.back = 0; this.roll = 0;
     this.counter = 0;
-    this.stagger = 0; this.clock = 0; this.dashCd = 0;
+    this.stagger = 0; this.clock = 0; this.dashCd = 0; this.guardCd = 0;
     this.started = false;
     this.blocking = false;
     this.punch = null;
@@ -179,8 +181,7 @@ export class Fighter {
     this.headDmg = 0;
     this.cutN = 0;
     this.mus = { head: 1, torso: 1, arms: 1, legs: 1 };
-    // reactions
-    this.rx = null; this.buzzT = 0; this.frozenTl = null; this.fallSoft = false; this.twitch = 0;
+    this.rx = null; this.buzzT = 0; this.frozenTl = null; this.fall = null; this.twitch = 0;
     this.kneelT = 0; this.gutT = 0; this.holdT = 0; this.holdMode = 'liver'; this.kneelSide = 1; this.kneel2 = false;
     this.hitK = 0; this.hitDir = new V3(); this.lastD = new V3();
     this.gpos = { l: new V3(), r: new V3() };
@@ -222,6 +223,17 @@ export class Fighter {
 
     const T = this.torso = new THREE.Group();
     const tGeo = buildTorso(fat);
+    if (tattoo) {
+      // ink on the ribs (and the chest) is painted into the skin colours
+      const tp = tGeo.attributes.position, tc = tGeo.attributes.color;
+      for (let i = 0; i < tp.count; i++) {
+        const x = tp.getX(i), y = tp.getY(i), z = tp.getZ(i);
+        let ink = Math.exp(-(((x + 0.17) ** 2) / 0.006 + ((y - 0.28) ** 2) / 0.03)) * (0.45 + 0.4 * Math.sin(y * 55 + x * 25) + 0.15 * Math.sin(z * 90));
+        if (tattoo > 1) ink = Math.max(ink, Math.exp(-(((x - 0.09) ** 2) / 0.008 + ((y - 0.42) ** 2) / 0.006)) * (z > 0 ? 0.7 : 0) * (0.6 + 0.4 * Math.sin(x * 90 + y * 40)));
+        ink = clamp(ink, 0, 1);
+        if (ink > 0.02) { const a = tc.getX(i); tc.setXYZ(i, a * (1 - 0.55 * ink), a * (1 - 0.55 * ink), a * (1 - 0.35 * ink)); }
+      }
+    }
     this.torsoSoft = new Soft(tGeo, TORSO_DEFS);
     T.add(new THREE.Mesh(tGeo, this.softMat));
     const neck = new THREE.Mesh(limbGeo.neck(), this.skinMat);
@@ -340,7 +352,6 @@ export class Fighter {
     this.fwd.set(Math.sin(y), 0, Math.cos(y));
   }
 
-  // Turn smoothly to keep facing a point on the ring floor
   faceToward(x, z, dt) {
     if (this.down) return;
     const dx = x - this.root.position.x, dz = z - this.root.position.z;
@@ -352,7 +363,7 @@ export class Fighter {
 
   startPunch(type, side, dur) {
     const w = WIND[type];
-    this.punch = { type, side, D: dur, W: w[0], E: w[3], H: w[4], t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null };
+    this.punch = { type, side, D: dur, W: w[0], E: w[3], H: w[4], t: 0, hit: false, canNext: false, lunged: false, minDist: Infinity, contact: null, peak: 0, resisted: false };
   }
 
   pelvisY() { return this.P[I.P].x.y; }
@@ -365,7 +376,6 @@ export class Fighter {
     this.cutN++;
   }
 
-  // Where and how a punch landed: the soft tissue under the glove wobbles, swells and bruises
   impact(pos, dirVec, dmg, c) {
     const head = c.region === 'head', soft = head ? this.headSoft : this.torsoSoft, obj = head ? this.headG : this.torso;
     obj.updateWorldMatrix(true, false);
@@ -384,7 +394,6 @@ export class Fighter {
   }
 
   // The hit pushes the head, neck, chest, shoulders and arms along the real direction of the punch
-  // (a hook snaps the head sideways, an uppercut lifts it, a jab drives it straight back).
   hurt(power, vdir) {
     const k = Math.min(1.6, power / 8), P = this.P;
     const d = this.lastD;
@@ -402,6 +411,13 @@ export class Fighter {
     this.rollS.v += (Math.random() - 0.5) * 4 * k + lat * 2 * k;
     this.pitchS.v += 2.5 * k * fr - d.y * 2 * k;
     this.limp = Math.max(this.limp, clamp(power / 12, 0.2, 0.85));
+  }
+
+  // The attacking arm and shoulder take a kick back when a punch lands
+  recoil(d, power) {
+    const k = Math.min(1.5, power / 10), P = this.P;
+    [I.WL, I.WR, I.EL, I.ER].forEach(i => P[i].v.addScaledVector(d, -1.2 * k));
+    P[I.C].v.addScaledVector(d, -0.4 * k);
   }
 
   react(type, power = 1) {
@@ -425,10 +441,12 @@ export class Fighter {
     }
   }
 
+  // ready for the count: kneeling (liver shot) or the fall has finished
   reactReady() {
     const r = this.rx;
     if (r && r.type === 'liver') return r.ready;
-    return this.down;
+    if (this.down) return !this.fall || this.fall.landed;
+    return false;
   }
 
   tickReactions(dt) {
@@ -437,7 +455,8 @@ export class Fighter {
       r.t += dt;
       if (r.type === 'freeze') {
         this.limp = Math.max(this.limp, 0.3); this.stagger = 1;
-        if (r.t >= r.dur) { this.rx = null; this.frozenTl = null; this.startFall(r.power * 0.8, true); }
+        // locked up solid, then he goes over like a tree
+        if (r.t >= r.dur) { this.rx = null; this.frozenTl = null; this.startFall(r.power * 0.8, false); }
       } else if (r.type === 'stumble') {
         this.limp = Math.max(this.limp, 0.6); this.stagger = Math.max(this.stagger, 0.5);
         r.next -= dt;
@@ -470,38 +489,39 @@ export class Fighter {
     }
   }
 
-  // Knockout: the force goes into the head first and the body follows along the real punch direction.
-  // A sleeping fighter whips his head, spins his shoulders, flails his arms and twitches on the canvas.
-  startFall(power = 1, soft = false) {
+  // Knockout: a driven fall, not a limp flop. The head snaps first; the body stays under muscle tone and
+  // topples as one stiff piece around his feet in the direction the punch was travelling (arms up in the
+  // fencing posture or hanging). He only goes slack when he hits the canvas. A stumble ends in a buckle:
+  // the knees give way on the way down.
+  startFall(power = 1, buckle = false) {
     if (this.down) return;
     this.down = true;
     this.rx = null; this.frozenTl = null;
     this.kneelT = 0; this.gutT = 0; this.holdT = 0;
-    this.fallSoft = soft;
     this.dT = 0;
     this.rise = 1;
     this.limp = 0;
     this.dodge = null;
     this.blocking = false;
     this.punch = null;
-    this.twitch = soft ? 0 : 2.2;
-    const k = soft ? 0.5 : 1, P = this.P;
-    const d = this.lastD.lengthSq() > 1e-4 ? this.lastD.clone().normalize() : this.fwd.clone().negate();
-    const lat = d.x * this.fwd.z + d.z * -this.fwd.x, sg = lat >= 0 ? 1 : -1;
-    P[I.H].v.addScaledVector(d, 6 * power * k); P[I.H].v.y += 1.5 * k;
-    P[I.N].v.addScaledVector(d, 4.5 * power * k);
-    P[I.C].v.addScaledVector(d, 3.5 * power * k);
-    P[I.SL].v.addScaledVector(d, 3 * power * k); P[I.SR].v.addScaledVector(d, 3 * power * k);
-    P[I.SL].v.addScaledVector(this.fwd, 1.8 * power * k * sg); P[I.SR].v.addScaledVector(this.fwd, -1.8 * power * k * sg);
-    P[I.EL].v.addScaledVector(d, 2.5 * power * k); P[I.ER].v.addScaledVector(d, 2.5 * power * k);
-    [I.EL, I.ER, I.WL, I.WR].forEach(i => { P[i].v.x += (Math.random() - 0.5) * 2.5 * k; P[i].v.y += Math.random() * 1.5 * k; P[i].v.z += (Math.random() - 0.5) * 2.5 * k; });
-    P[I.P].v.addScaledVector(d, 2.2 * power * k); P[I.P].v.y += 1.0 * k;
-    P[I.KL].v.addScaledVector(d, -1.2 * k); P[I.KR].v.addScaledVector(d, 0.6 * k);
+    this.twitch = 2.2;
+    const P = this.P;
+    const dd = new V3().copy(this.lastD);
+    dd.y = 0;
+    if (dd.lengthSq() < 1e-4) dd.copy(this.fwd).negate();
+    dd.normalize();
+    const p0 = new V3((P[I.AL].x.x + P[I.AR].x.x) / 2, 0, (P[I.AL].x.z + P[I.AR].x.z) / 2);
+    this.fall = {
+      ang: 0, w: (0.5 + 0.7 * power) * (buckle ? 0.6 : 1), d: dd, axis: new V3().crossVectors(UP, dd).normalize(),
+      p0, pivot: p0.clone(), slide: 0.4 + 0.8 * power, t: 0, landed: false, land: 0, fence: Math.random() < 0.55, buckle
+    };
+    P[I.H].v.addScaledVector(dd, 5 * power); P[I.H].v.y += 1.2;
+    P[I.N].v.addScaledVector(dd, 2.5 * power);
   }
 
   getUp() {
     this.down = false;
-    this.rx = null; this.frozenTl = null; this.buzzT = 0; this.fallSoft = false; this.twitch = 0;
+    this.rx = null; this.frozenTl = null; this.buzzT = 0; this.fall = null; this.twitch = 0;
     this.kneelT = 0; this.gutT = 0; this.holdT = 0;
     this.rise = 0;
     this.limp = 0.5;
@@ -516,11 +536,67 @@ export class Fighter {
     this.ft.r.z = -0.22; this.ft.r.x = -0.22; this.ft.r.t = 1;
   }
 
+  // Joint limits, applied to the predicted joint positions every sub-step
+  limits() {
+    const P = this.P;
+    _l.subVectors(P[I.HL].pred, P[I.HR].pred).normalize();   // his left
+    _u.subVectors(P[I.N].pred, P[I.P].pred).normalize();     // up the spine
+    _f.crossVectors(_l, _u).normalize();                     // his front
+
+    // Elbows and knees are hinges: they keep bending the way the animated pose bends them
+    const hinge = (s, m, e) => {
+      const S = P[s].pred, M = P[m].pred, E = P[e].pred;
+      _d.subVectors(E, S);
+      const L = _d.length();
+      if (L < 1e-5) return;
+      _d.divideScalar(L);
+      _a.subVectors(M, S);
+      _o.copy(S).addScaledVector(_d, _a.dot(_d));
+      _a.subVectors(M, _o);
+      _p.subVectors(P[e].tgt, P[s].tgt);
+      const tl = _p.length();
+      if (tl < 1e-5) return;
+      _p.divideScalar(tl);
+      _v.subVectors(P[m].tgt, P[s].tgt);
+      _v.addScaledVector(_p, -_v.dot(_p));
+      if (_v.lengthSq() < 9e-4) return;
+      if (_a.dot(_v) < 0) { M.copy(_o).addScaledVector(_a, -1); P[m].x.copy(M); }
+    };
+    hinge(I.SL, I.EL, I.WL); hinge(I.SR, I.ER, I.WR);
+    hinge(I.HL, I.KL, I.AL); hinge(I.HR, I.KR, I.AR);
+
+    // Hips: the thigh swings between 35 degrees behind and about 115 degrees in front of straight down
+    const hip = (hp, k) => {
+      const H = P[hp].pred, K = P[k].pred;
+      _d.subVectors(K, H);
+      const L = _d.length();
+      if (L < 1e-5) return;
+      _d.divideScalar(L);
+      const dx = _d.dot(_l), dy = _d.dot(_u), dz = _d.dot(_f);
+      let th = Math.atan2(dz, -dy);
+      if (th >= -0.6 && th <= 2.0) return;
+      th = clamp(th, -0.6, 2.0);
+      const hm = Math.hypot(dy, dz);
+      _d.set(0, 0, 0).addScaledVector(_l, dx).addScaledVector(_u, -Math.cos(th) * hm).addScaledVector(_f, Math.sin(th) * hm);
+      K.copy(H).addScaledVector(_d, L);
+    };
+    hip(I.HL, I.KL); hip(I.HR, I.KR);
+
+    // Shoulders: the upper arm cannot go far behind the back
+    const shoulder = (s, e) => {
+      const S = P[s].pred, E = P[e].pred;
+      _d.subVectors(E, S).divideScalar(ARM);
+      const df = _d.dot(_f);
+      if (df < -0.8) { _d.addScaledVector(_f, -0.8 - df).normalize(); E.copy(S).addScaledVector(_d, ARM); }
+    };
+    shoulder(I.SL, I.EL); shoulder(I.SR, I.ER);
+  }
+
   simulate(dt) {
     const n = 3, h = dt / n, P = this.P, mus = this.mus;
     const avg = this.down ? (mus.head + mus.torso + mus.arms + mus.legs) / 4 : this.str;
     const frozen = this.rx && this.rx.type === 'freeze';
-    const damp = frozen ? 0.5 : (this.down && this.fallSoft ? 0.9 - 0.2 * avg : 0.96 - 0.17 * avg);
+    const damp = frozen ? 0.5 : 0.96 - 0.17 * avg;
     for (const p of P) p.ps = this.str * mus[p.g];
     for (let s = 0; s < n; s++) {
       for (const p of P) {
@@ -549,6 +625,7 @@ export class Fighter {
           B.pred.addScaledVector(_d, -diff * B.im / w);
         }
       }
+      this.limits();
       for (const p of P) {
         if (p.pred.y < p.r) {
           p.pred.y = p.r;
@@ -620,6 +697,7 @@ export class Fighter {
     if (!this.started) { this.lastX = this.root.position.x; this.lastZ = this.root.position.z; this.started = true; }
     this.clock += dt;
     if (this.dashCd > 0) this.dashCd -= dt;
+    if (this.guardCd > 0) this.guardCd -= dt;
     this.stagger = Math.max(0, this.stagger - dt);
     this.limp = Math.max(0, this.limp - 2.2 * dt);
     this.grace = Math.max(0, this.grace - dt);
@@ -629,7 +707,6 @@ export class Fighter {
     const frozen = this.rx && this.rx.type === 'freeze';
     const fwd = this.fwd, leftX = fwd.z, leftZ = -fwd.x;
 
-    // Balance: compare the real centre of mass with where the muscles want it (along the facing direction)
     let err = 0;
     if (this.phys && !this.kinematic && !this.down && !busy) {
       let cx = 0, cz = 0, tx = 0, tz = 0, mass = 0;
@@ -645,16 +722,27 @@ export class Fighter {
     this.str += (strT - this.str) * Math.min(1, dt * 14);
     if (this.down) {
       this.dT += dt;
-      const t = this.dT, m = this.mus, k = this.fallSoft ? 3 : 1;
-      m.head = clamp(1 - t / (0.05 * k), 0, 1);
-      m.arms = t < 0.05 * k ? 1 : clamp(1 - (t - 0.05 * k) / (0.1 * k), 0, 1);
-      m.torso = t < 0.04 * k ? 1 : clamp(1 - (t - 0.04 * k) / (0.2 * k), 0, 1);
-      m.legs = t < 0.12 * k ? 1 : clamp(1 - (t - 0.12 * k) / (0.25 * k), 0, 1);
-      if (this.twitch > 0 && t > 0.5) {
-        this.twitch -= dt;
-        if (Math.random() < dt * 3) {
-          const q = this.P[[I.EL, I.ER, I.KL, I.KR, I.WL, I.WR][Math.floor(Math.random() * 6)]];
-          q.v.x += (Math.random() - 0.5) * 1.2; q.v.y += Math.random() * 0.8; q.v.z += (Math.random() - 0.5) * 1.2;
+      const fl = this.fall, m = this.mus;
+      if (fl) {
+        fl.t += dt;
+        if (!fl.landed) {
+          // inverted pendulum about his feet, started by the punch
+          fl.w += 10.9 * Math.sin(Math.max(fl.ang, 0.15)) * dt;
+          fl.ang += fl.w * dt;
+          fl.pivot.addScaledVector(fl.d, fl.slide * dt);
+          fl.slide *= Math.exp(-2 * dt);
+          const lowest = Math.min(this.P[I.H].x.y, this.P[I.C].x.y);
+          if (fl.ang > 1.3 || (fl.ang > 0.5 && lowest < 0.3)) { fl.landed = true; fl.land = 0; }
+        } else fl.land += dt;
+        const fade = fl.landed ? clamp(1 - fl.land / 0.4, 0, 1) : 1;
+        m.head = fade; m.arms = fade; m.torso = fade;
+        m.legs = fl.landed ? clamp(1 - fl.land / 0.55, 0, 1) : 1;
+        if (fl.landed && fl.land > 0.3 && this.twitch > 0) {
+          this.twitch -= dt;
+          if (Math.random() < dt * 3) {
+            const q = this.P[[I.EL, I.ER, I.KL, I.KR, I.WL, I.WR][Math.floor(Math.random() * 6)]];
+            q.v.x += (Math.random() - 0.5) * 1.2; q.v.y += Math.random() * 0.8; q.v.z += (Math.random() - 0.5) * 1.2;
+          }
         }
       }
     } else if (this.rise < 1) {
@@ -680,7 +768,6 @@ export class Fighter {
     this.root.position.z += this.vel.z * dt;
     const fv = this.vel.x * fwd.x + this.vel.z * fwd.z, lv = this.vel.x * leftX + this.vel.z * leftZ;
 
-    // Footwork: planted feet stay put on the canvas; when they get too far from the body, a foot steps
     const F = this.ft;
     const ideal = { l: { x: 0.12 + clamp(lv * 0.08, -0.12, 0.12), z: 0.32 + clamp(fv * 0.08, -0.1, 0.2) }, r: { x: -0.22 + clamp(lv * 0.08, -0.12, 0.12), z: -0.22 + clamp(fv * 0.08, -0.1, 0.2) } };
     ['l', 'r'].forEach(h => { if (F[h].t >= 1) { F[h].z -= dF; F[h].x -= dL; } });
@@ -726,6 +813,12 @@ export class Fighter {
       const hold = this.holdMode === 'liver' ? { l: new V3(0.3, 0.12, 0.5), r: new V3(-0.17, hy, 0.22) } : { l: new V3(0.1, hy, 0.25), r: new V3(-0.1, hy, 0.25) };
       targets.l.lerp(hold.l, Math.min(1, hd)); targets.r.lerp(hold.r, Math.min(1, hd));
     }
+    if (this.down && this.fall) {
+      // arms go stiff and rise in the fencing posture, or hang
+      const fe = this.fall.fence;
+      targets.l.set(0.3, fe ? 1.62 : 0.95, fe ? 0.32 : 0.08);
+      targets.r.set(-0.3, fe ? 1.62 : 0.95, fe ? 0.32 : 0.08);
+    }
     let tw = 0, striking = false, dip = 0, drive = 0, pType = null, prNow = 0;
     const p = this.punch;
     if (p) {
@@ -736,7 +829,7 @@ export class Fighter {
         this.punch = null;
       } else {
         if (!p.lunged && pr >= p.W) { p.lunged = true; this.vel.addScaledVector(fwd, LUNGE[p.type]); }
-        p.canNext = pr > 0.75;
+        p.canNext = pr > 0.72;
         const h = p.side === 1 ? 'l' : 'r';
         tw = punchTarget(p, pr, targets[h].clone(), this, targets[h]);
         striking = true;
@@ -745,6 +838,10 @@ export class Fighter {
         drive = pr < p.W ? -0.3 * smooth(pr / p.W) : pr < p.H ? mix(-0.3, 1, smooth((pr - p.W) / (p.E - p.W))) : Math.max(0, 1 - smooth((pr - p.H) / (1 - p.H)));
         if (p.type === 'uppercut') dip = Math.sin(pr * Math.PI) * 0.1;
         else if (p.type === 'hook' || p.type === 'overhand') dip = 0.08 * (pr < p.W ? smooth(pr / p.W) : Math.max(0, 1 - (pr - p.W) / 0.15));
+        // the other hand tucks in tight by the chin and pulls back as the punch is thrown
+        const oh = p.side === 1 ? 'r' : 'l';
+        targets[oh].z -= 0.05 * Math.max(0, drive);
+        targets[oh].y += 0.03 * Math.max(0, drive);
       }
     }
 
@@ -760,7 +857,8 @@ export class Fighter {
 
     const bounce = this.down ? 0 : Math.sin(this.clock * 7) * 0.012;
     const sway = this.down ? 0 : Math.sin(this.clock * 3.5) * 0.012;
-    const hipY = 0.86 - (this.crouch * 0.3 + dip) - 0.38 * kn - 0.28 * gt + bounce;
+    const buckle = this.fall && this.fall.buckle ? 0.4 * smooth(this.fall.ang / 0.7) : 0;
+    const hipY = 0.86 - (this.crouch * 0.3 + dip) - 0.38 * kn - 0.28 * gt - buckle + bounce;
     const T = this.torso, tl = this.tl;
     T.rotation.set(this.pitchS.x, STANCE + this.twistS.x, -this.lean * 0.45 + this.rollS.x);
     T.position.set(sway, hipY, pz).add(_o.set(0, 0.09, 0).applyQuaternion(T.quaternion));
@@ -782,9 +880,9 @@ export class Fighter {
       const hs = this.handS[h];
       hs.t.copy(targets[h]);
       const hot = striking && p.side === side;
-      hs.k = hot ? 900 : 260;
-      hs.d = hot ? 50 : 26;
-      this.P[W].s = hot ? 95 : 30;
+      hs.k = hot ? 1300 : 260;
+      hs.d = hot ? 70 : 26;
+      this.P[W].s = hot ? 120 : 30;
       hs.step(dt);
       const dirS = _p.subVectors(hs.p, tl[S]).normalize();
       const wrist = hs.p.clone().addScaledVector(dirS, -GC);
@@ -821,6 +919,12 @@ export class Fighter {
     this.root.updateMatrixWorld(true);
     const mw = this.root.matrixWorld;
     for (let i = 0; i < this.P.length; i++) this.P[i].tgt.copy(tl[i]).applyMatrix4(mw);
+    if (this.down && this.fall) {
+      // the whole pose tips over about his feet
+      const fl = this.fall;
+      _q.setFromAxisAngle(fl.axis, Math.min(fl.ang, 1.5));
+      for (const q of this.P) q.tgt.sub(fl.p0).applyQuaternion(_q).add(fl.pivot);
+    }
     if (!this.phys || this.kinematic) {
       for (const q of this.P) { q.x.copy(q.tgt); q.v.set(0, 0, 0); }
       this.phys = true;
