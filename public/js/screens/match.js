@@ -15,11 +15,12 @@ import { sfx } from '../core/audio.js';
 
 const BONUS = { easy: 0, medium: 20, hard: 50, pro: 100 };
 const BOT_ACC = { easy: [], medium: ['sweatband'], hard: ['bandana', 'spikes'], pro: ['halo', 'aura_gold'] };
-const BOT_FAT = { easy: 0.55, medium: 0.32, hard: 0.15, pro: 0.05 };
+const BOT_FAT = { easy: 0.45, medium: 0.25, hard: 0.1, pro: 0.04 };
 const LABEL = { critical: 'Critical damage', clean: 'Clean hit', glance: 'Glancing blow', body: 'Body shot', block: 'Blocked', partial: 'Partial block', dodge: 'Dodged', miss: 'Miss', push: 'Pushed back' };
 const CLS = { critical: 'crit', clean: 'hit', glance: 'glance', body: 'hit', block: 'block', partial: 'block', dodge: 'dodge', miss: 'miss', push: 'block' };
 const REACT_TXT = { buzz: 'Buzzed', freeze: 'Frozen', stumble: 'Stumbling', sleep: 'Lights out', liver: 'Liver shot', gut: 'Gut shot' };
 const BIG = ['sleep', 'freeze', 'stumble', 'liver'];
+const UPV = new THREE.Vector3(0, 1, 0);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mix = (a, b, t) => a + (b - a) * t;
 const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -62,15 +63,14 @@ export const match = {
 
     const lv = Math.min(profile.level, 20);
     const base = 45 + lv * 2;
-    const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, fat: 0.18, stats: { power: base, speed: base, defense: base, stamina: base } });
-    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, fat: training ? 0.3 : (BOT_FAT[diff] || 0.3), stats: bd.stats, trunks: training ? 0x666666 : 0x2a6fd6, glove: training ? 0x888888 : 0x2a6fd6 });
-    // You fight along the X axis, you on the left facing right; the camera follows over your shoulder
-    player.dir = 1; player.root.rotation.y = Math.PI / 2; player.root.position.set(-1.4, 0, 0);
-    foe.dir = -1; foe.root.rotation.y = -Math.PI / 2; foe.root.position.set(1.4, 0, 0);
+    const player = new Fighter({ skin: profile.skin, guard: profile.guard, accessories: profile.equipped, fat: 0.1, stats: { power: base, speed: base, defense: base, stamina: base } });
+    const foe = new Fighter({ skin: bd.skin, guard: bd.guard, fat: training ? 0.25 : (BOT_FAT[diff] || 0.25), stats: bd.stats, trunks: training ? 0x666666 : 0x2a6fd6, glove: training ? 0x888888 : 0x2a6fd6 });
+    player.setYaw(Math.PI / 2); player.root.position.set(-1.4, 0, 0);
+    foe.setYaw(-Math.PI / 2); foe.root.position.set(1.4, 0, 0);
     world.scene.add(player.root, foe.root);
     const pAcc = attachAccessories(player, profile.equipped);
     const fAcc = attachAccessories(foe, training ? [] : (BOT_ACC[diff] || []));
-    const dim = () => world.scene.traverse(o => { if (o.material && o.material.isMeshStandardMaterial || o.material && o.material.isMeshPhysicalMaterial) o.material.envMapIntensity = 0.45; });
+    const dim = () => world.scene.traverse(o => { if (o.material && (o.material.isMeshStandardMaterial || o.material.isMeshPhysicalMaterial)) o.material.envMapIntensity = 0.45; });
     dim();
     timers.push(setTimeout(dim, 800));
     const bot = new Bot(foe, player);
@@ -84,12 +84,35 @@ export const match = {
     let rf = [], rIdx = 0, rT = 0, angle = 0;
     const V3 = THREE.Vector3;
     const camTarget = new V3(-4, 1.9, 0.65), headV = new V3(), look = new V3(0, 1.35, 0), _v = new V3(), hitV = new V3(), pelV = new V3();
+    const _s = new V3(), _to = new V3(), _off = new V3();
+    const side = (f, out) => out.set(-f.z, 0, f.x);   // the fighter's right-hand side on the floor
+    const planar = (a, b) => Math.hypot(a.root.position.x - b.root.position.x, a.root.position.z - b.root.position.z);
+
+    // ---- Moveable camera: drag anywhere on the arena to orbit; it drifts back behind you when you let go ----
+    let camYawO = 0, camPitchO = 0, camIdle = 99, dragId = null, dragX = 0, dragY = 0;
+    const stageEl = root.querySelector('.stage');
+    stageEl.style.touchAction = 'none';
+    stageEl.addEventListener('pointerdown', e => {
+      if (dragId !== null) return;
+      dragId = e.pointerId; dragX = e.clientX; dragY = e.clientY;
+      try { stageEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    });
+    stageEl.addEventListener('pointermove', e => {
+      if (e.pointerId !== dragId) return;
+      camYawO -= (e.clientX - dragX) * 0.008;
+      camPitchO = clamp(camPitchO + (e.clientY - dragY) * 0.004, -0.5, 0.8);
+      dragX = e.clientX; dragY = e.clientY; camIdle = 0;
+    });
+    const endDrag = e => { if (e.pointerId === dragId) dragId = null; };
+    stageEl.addEventListener('pointerup', endDrag);
+    stageEl.addEventListener('pointercancel', endDrag);
 
     // ---- Training: a punching bag and an optionally active dummy ----
     let tTarget = training ? training.target : 'dummy', tActive = training ? !!training.active : false, tHits = 0, tMax = 0;
-    const bag = { th: 0, w: 0, t: 0 };
+    const bag = { th: 0, w: 0, t: 0 }, bagU = new V3(1, 0, 0);
     const bagG = new THREE.Group();
     bagG.visible = false;
+    bagG.rotation.order = 'YZX';
     bagG.position.set(1.0, 3.4, 0);
     {
       const leather = new THREE.MeshStandardMaterial({ color: 0xa8231c, roughness: 0.5 });
@@ -107,9 +130,9 @@ export const match = {
       world.scene.add(bagG);
     }
     const bagDef = {
-      isBag: true, dir: -1, hp: 100, stamina: 100, stats: { power: 40, speed: 40, defense: 0, stamina: 100 }, grace: 0, headDmg: 0, cutN: 0, downs: 0, vx: 0, stagger: 0,
+      isBag: true, fwd: new V3(-1, 0, 0), vel: new V3(), hp: 100, stamina: 100, stats: { power: 40, speed: 40, defense: 0, stamina: 100 }, grace: 0, headDmg: 0, cutN: 0, downs: 0, stagger: 0,
       blocking: false, punch: null, rx: null, guard: clonePose(GUARD_PRESETS.standard.pose), lean: 0, crouch: 0, back: 0, counter: 0, down: false, root: { position: bagG.position },
-      pointWorld(name, out) { const d = name === 'head' ? 1.55 : name === 'chest' ? 1.9 : 2.25; return out.set(bagG.position.x + Math.sin(bag.th) * d, bagG.position.y - Math.cos(bag.th) * d, 0); },
+      pointWorld(name, out) { const d = name === 'head' ? 1.55 : name === 'chest' ? 1.9 : 2.25; return out.set(bagG.position.x + bagU.x * Math.sin(bag.th) * d, bagG.position.y - Math.cos(bag.th) * d, bagG.position.z + bagU.z * Math.sin(bag.th) * d); },
       hurt() {}, addCut() {}, startFall() {}, impact() {}, react() {}, reactReady() { return false; }
     };
     const setTarget = t => {
@@ -117,8 +140,8 @@ export const match = {
       const isBag = t === 'bag';
       foe.root.visible = !isBag;
       bagG.visible = isBag;
-      if (isBag) { foe.root.position.x = 5; foe.vx = 0; bag.th = 0; bag.w = 0; }
-      else { foe.root.position.x = 1.4; foe.vx = 0; }
+      if (isBag) { foe.root.position.set(5, 0, 5); foe.vel.set(0, 0, 0); bag.th = 0; bag.w = 0; }
+      else { foe.root.position.set(1.4, 0, 0); foe.vel.set(0, 0, 0); }
       el.querySelectorAll('[data-tt]').forEach(b => b.classList.toggle('on', b.dataset.tt === t));
     };
     const setActive = a => {
@@ -133,7 +156,7 @@ export const match = {
       setActive(tActive);
     }
 
-    // ---- Effects: sparks, sweat, spit, blood and blood stains on the canvas ----
+    // ---- Effects: sparks, sweat, spit, blood, blood stains and expanding impact rings ----
     const fx = [];
     for (let i = 0; i < 110; i++) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
@@ -151,6 +174,21 @@ export const match = {
       world.scene.add(d);
       decals.push(d);
     }
+    const rings = [];
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.085, 28), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+      m.visible = false;
+      m.userData = { t: 0, max: 0.25, big: 1 };
+      world.scene.add(m);
+      rings.push(m);
+    }
+    const ringAt = (pos, big) => {
+      const m = rings.find(r => !r.visible) || rings[0];
+      m.position.copy(pos);
+      m.userData.t = m.userData.max = big ? 0.32 : 0.22;
+      m.userData.big = big ? 1.6 : 1;
+      m.visible = true;
+    };
     const emit = (pos, n, o) => {
       let k = 0;
       for (const s of fx) {
@@ -186,6 +224,15 @@ export const match = {
         }
         if (u.life <= 0 || s.position.y < -0.2) { u.life = 0; s.visible = false; }
       }
+      for (const m of rings) {
+        if (!m.visible) continue;
+        const u = m.userData;
+        u.t -= dt;
+        if (u.t <= 0) { m.visible = false; continue; }
+        m.scale.setScalar(1 + (1 - u.t / u.max) * 7 * u.big);
+        m.material.opacity = (u.t / u.max) * 0.9;
+        m.lookAt(cam.position);
+      }
     };
 
     const banner = text => {
@@ -202,8 +249,8 @@ export const match = {
       f.classList.add('go');
     };
 
-    const popup = (side, kind, dmg, extra) => {
-      const feed = feeds[side];
+    const popup = (sideKey, kind, dmg, extra) => {
+      const feed = feeds[sideKey];
       const d = document.createElement('div');
       d.className = 'pop ' + CLS[kind];
       d.innerHTML = `<b>${LABEL[kind]}</b>${dmg != null ? `<span>-${Math.round(dmg)}</span>` : ''}${extra ? `<em>${extra}</em>` : ''}`;
@@ -212,12 +259,12 @@ export const match = {
       timers.push(setTimeout(() => d.remove(), 1700));
     };
 
-    const tryPunch = (f, type, side) => {
+    const tryPunch = (f, type, sideN) => {
       const c = PUNCHES[type].cost;
       if (state !== 'fight' || f.down || f.stamina < c || f.stagger > 0.15) return false;
       if (f.punch && !f.punch.canNext) return false;
       f.stamina -= c;
-      f.startPunch(type, side, punchDuration(type, f) * (f.counter > 0 ? 0.8 : 1));
+      f.startPunch(type, sideN, punchDuration(type, f) * (f.counter > 0 ? 0.8 : 1));
       f.blocking = false;
       sfx.whoosh();
       return true;
@@ -230,18 +277,18 @@ export const match = {
     controls.onDash = dir => {
       if (state !== 'fight' || player.down || player.dashCd > 0 || player.stamina < 10) return;
       player.stamina -= 10;
-      player.vx += (dir === 'forward' ? 7 : -7);
+      player.vel.addScaledVector(player.fwd, dir === 'forward' ? 7 : -7);
       player.dashCd = 0.8;
     };
     controls.onPush = () => {
       if (state !== 'fight' || player.down || player.stamina < 6 || pushCd > 0) return;
-      if (tTarget === 'bag' || foe.root.position.x - player.root.position.x > 1.4) return;
+      if (tTarget === 'bag' || planar(player, foe) > 1.4) return;
       pushCd = 1.2;
       player.stamina -= 6;
-      foe.hurt(5);
-      foe.vx += 3.2;
+      foe.hurt(5, player.fwd);
+      foe.vel.addScaledVector(player.fwd, 3.2);
       foe.stagger = Math.max(foe.stagger, 0.4);
-      player.vx -= 1.2;
+      player.vel.addScaledVector(player.fwd, -1.2);
       popup('R', 'push');
       sfx.block();
     };
@@ -253,15 +300,21 @@ export const match = {
     keyHandler = e => { if (!e.repeat) wakeTap(); };
     addEventListener('keydown', keyHandler);
 
+    // keep fighters inside the ring and apart from each other, anywhere on the floor
     const constrain = () => {
-      [player, foe].forEach(f => { f.root.position.x = clamp(f.root.position.x, -3.2, 3.2); });
-      const gap = foe.root.position.x - player.root.position.x;
-      if (gap < 0.75) {
-        const push = (0.75 - gap) / 2;
-        player.root.position.x -= push;
-        foe.root.position.x += push;
-        if (player.vx > 0) player.vx = 0;
-        if (foe.vx < 0) foe.vx = 0;
+      [player, foe].forEach(f => {
+        f.root.position.x = clamp(f.root.position.x, -4.3, 4.3);
+        f.root.position.z = clamp(f.root.position.z, -4.3, 4.3);
+      });
+      if (tTarget === 'bag' && training) return;
+      const dx = foe.root.position.x - player.root.position.x, dz = foe.root.position.z - player.root.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.75 && d > 1e-4) {
+        const push = (0.75 - d) / 2, nx = dx / d, nz = dz / d;
+        player.root.position.x -= nx * push; player.root.position.z -= nz * push;
+        foe.root.position.x += nx * push; foe.root.position.z += nz * push;
+        if (player.vel.x * nx + player.vel.z * nz > 0) { player.vel.x -= nx * (player.vel.x * nx + player.vel.z * nz); player.vel.z -= nz * (player.vel.x * nx + player.vel.z * nz); }
+        if (foe.vel.x * nx + foe.vel.z * nz < 0) { const dp = foe.vel.x * nx + foe.vel.z * nz; foe.vel.x -= nx * dp; foe.vel.z -= nz * dp; }
       }
     };
 
@@ -278,17 +331,18 @@ export const match = {
       if (training) {
         def.hp = 100; def.stamina = 100; def.down = false; def.downs = 0; r.ko = false; r.down = false; r.react = null;
         if (att === player) { tHits++; tMax = Math.max(tMax, Math.round(c.speed * 3.6)); }
-        if (def.isBag) bag.w += att.dir * (r.dmg * 0.05 + c.speed * 0.15);
+        if (def.isBag) bag.w += r.dmg * 0.05 + c.speed * 0.15;
       } else if (def === player && r.kind !== 'block' && r.kind !== 'partial') tookHit = true;
       popup(def === player ? 'L' : 'R', r.kind, r.dmg, training && att === player ? Math.round(c.speed * 3.6) + ' km/h' : (r.react ? REACT_TXT[r.react] : null));
       def.pointWorld(c.region === 'head' ? 'head' : 'chest', hitV);
-      const a = att.dir;
+      const f = att.fwd;
       if (r.kind === 'block' || r.kind === 'partial') {
         sfx.block();
         emit(hitV, 4, { ...SPARK, color: 0x5ac8fa });
         return;
       }
-      def.impact(c.pos, a, r.dmg, c);   // the tissue under the glove wobbles, swells and bruises
+      def.impact(c.pos, r.vdir, r.dmg, c);   // the tissue under the glove wobbles, swells and bruises
+      ringAt(c.pos, r.kind === 'critical');
       sfx.hit(r.dmg / 8);
       emit(hitV, r.kind === 'critical' ? 14 : 7, { ...SPARK, color: r.kind === 'critical' ? 0xff5a2a : 0xffffff });
       if (!training) {
@@ -297,18 +351,18 @@ export const match = {
           if (att.counter > 0) profile.st.counters++;
         }
         if (c.region === 'head') {
-          emit(hitV, 6, { ...SWEAT, dx: a * 1.5 });
-          if (r.react === 'sleep' || r.react === 'freeze' || r.react === 'stumble') emit(hitV, 4, { ...SPIT, dx: a * 2.5 });
+          emit(hitV, 6, { ...SWEAT, dx: f.x * 1.5, dz: f.z * 1.5 });
+          if (r.react === 'sleep' || r.react === 'freeze' || r.react === 'stumble') emit(hitV, 4, { ...SPIT, dx: f.x * 2.5, dz: f.z * 2.5 });
           if (r.kind === 'critical' || def.headDmg > (def.cutN + 1) * 12) {
             const n = def.cutN;
             def.addCut();
             if (def === foe && def.cutN > n) profile.st.cuts++;
-            emit(hitV, 8, { ...BLOOD, dx: a * 1.5 });
+            emit(hitV, 8, { ...BLOOD, dx: f.x * 1.5, dz: f.z * 1.5 });
           }
         }
       }
       shake = def === player ? 1.4 : 0.9;
-      hitStop = r.kind === 'critical' ? 0.08 : 0.04;
+      hitStop = clamp(0.03 + r.dmg * 0.004 + (r.kind === 'critical' ? 0.04 : 0), 0.03, 0.14);
       fovKick = r.kind === 'critical' ? 3 : 1.2;
       if (training) return;
       // The reaction is chosen by the physics of the punch; its length and violence scale with the force
@@ -326,7 +380,7 @@ export const match = {
       lastCut = simT;
       hitStop = 0;
       cutd = { att, def, r, rT: 0, idx: 0, end: simT, b: 0, focus: r.react === 'liver' || r.react === 'gut' ? 'abs' : 'head' };
-      cutd.frames = frames.filter(f => f.t >= simT - 0.3);
+      cutd.frames = frames.filter(fr => fr.t >= simT - 0.3);
       if (cutd.frames.length) cutd.rT = cutd.frames[0].t;
       el.classList.add('cine');
       $('replay').hidden = false;
@@ -345,7 +399,9 @@ export const match = {
       player.root.updateMatrixWorld(true);
       foe.root.updateMatrixWorld(true);
       cutd.def.pointWorld(cutd.focus, headV);
-      camTarget.set(headV.x - cutd.att.dir * 0.5, headV.y + 0.05, 1.35);
+      const f = cutd.att.fwd;
+      side(f, _s);
+      camTarget.set(headV.x - f.x * 0.5 + _s.x * 1.35, headV.y + 0.05, headV.z - f.z * 0.5 + _s.z * 1.35);
       cam.position.lerp(camTarget, 1 - Math.exp(-7 * dt));
       look.lerp(headV, 1 - Math.exp(-9 * dt));
       cam.fov = mix(cam.fov, 26, 0.08);
@@ -360,10 +416,10 @@ export const match = {
       cutScale = 0.12;
       [player, foe].forEach(f => { f.root.updateMatrixWorld(true); f.render(); });
       cutd.def.pointWorld(cutd.focus, hitV);
-      const a = cutd.att.dir;
-      if (cutd.focus === 'head') { emit(hitV, 10, { ...SPIT, dx: a * 3 }); emit(hitV, 14, { ...SWEAT, dx: a * 2 }); }
-      else emit(hitV, 12, { ...SWEAT, dx: a * 2 });
-      if (cutd.def.cutN > 0 && cutd.focus === 'head') emit(hitV, 12, { ...BLOOD, spread: 3.5, dx: a * 2.5 });
+      const f = cutd.att.fwd;
+      if (cutd.focus === 'head') { emit(hitV, 10, { ...SPIT, dx: f.x * 3, dz: f.z * 3 }); emit(hitV, 14, { ...SWEAT, dx: f.x * 2, dz: f.z * 2 }); }
+      else emit(hitV, 12, { ...SWEAT, dx: f.x * 2, dz: f.z * 2 });
+      if (cutd.def.cutN > 0 && cutd.focus === 'head') emit(hitV, 12, { ...BLOOD, spread: 3.5, dx: f.x * 2.5, dz: f.z * 2.5 });
       flash();
       sfx.crunch();
       shake = 2.2;
@@ -382,7 +438,6 @@ export const match = {
       cam.updateProjectionMatrix();
       if (r.ko) beginKO(att, def, r.tko);
       else if (r.down) {
-        // let the reaction play out (frozen, stumbling, doubled over) before the count starts
         state = 'react';
         reactInfo = { att, def, r, t: 0 };
         el.classList.remove('cine');
@@ -395,7 +450,7 @@ export const match = {
       }
     }
 
-    // ---- Knockdown: mash WAKE UP before the count runs out. Harder hits make it a closer call (but it is fair). ----
+    // ---- Knockdown: mash WAKE UP before the count runs out ----
     function beginDown(att, def, r) {
       const d = clamp(r.power / 22, 0.35, 1.5);
       downInfo = { f: def, att, d, N: Math.round(10 + 12 * d), T: 10 - 2 * d, time: 0, bar: 0, rate: 3 + 4 * (bd.stats.stamina / 100) };
@@ -449,13 +504,12 @@ export const match = {
 
     function startReplay() {
       state = 'replay';
-      rf = frames.filter(f => f.t >= impactT - 0.2);
+      rf = frames.filter(fr => fr.t >= impactT - 0.2);
       if (!rf.length) { showTitle(); return; }
       angle = 0; rIdx = 0; rT = rf[0].t;
       $('rlabel').textContent = 'REPLAY 1/2';
       cam.fov = 30;
       cam.updateProjectionMatrix();
-      cam.position.set(0, 1.7, 3.0);
     }
 
     function stepReplay(dt) {
@@ -467,10 +521,16 @@ export const match = {
       player.root.updateMatrixWorld(true);
       foe.root.updateMatrixWorld(true);
       koLoser.pointWorld('head', headV);
-      const a = koWinner.dir;
+      const f = koWinner.fwd;
+      side(f, _s);
       const span = Math.max(0.1, rf[rf.length - 1].t - rf[0].t), prog = clamp((rT - rf[0].t) / span, 0, 1);
-      if (angle === 0) camTarget.set(headV.x - a * (0.8 + 0.5 * prog), headV.y + 0.1, 3.0 - 0.7 * prog);
-      else camTarget.set(headV.x + a * (1.6 - 0.5 * prog), headV.y - 0.35 + 0.3 * prog, -2.6 + 0.4 * prog);
+      if (angle === 0) {
+        const a = 0.8 + 0.5 * prog, b = 3.0 - 0.7 * prog;
+        camTarget.set(headV.x - f.x * a + _s.x * b, headV.y + 0.1, headV.z - f.z * a + _s.z * b);
+      } else {
+        const a = 1.6 - 0.5 * prog, b = -2.6 + 0.4 * prog;
+        camTarget.set(headV.x + f.x * a + _s.x * b, headV.y - 0.35 + 0.3 * prog, headV.z + f.z * a + _s.z * b);
+      }
       cam.position.lerp(camTarget, 1 - Math.exp(-8 * dt));
       cam.lookAt(headV);
       if (rT > rf[rf.length - 1].t + 0.4) {
@@ -478,7 +538,7 @@ export const match = {
           angle = 1; rIdx = 0; rT = rf[0].t;
           $('rlabel').textContent = 'REPLAY 2/2';
           koLoser.pointWorld('head', headV);
-          cam.position.set(headV.x + koWinner.dir * 1.6, headV.y - 0.35, -2.6);
+          cam.position.set(headV.x + f.x * 1.6 - _s.x * 2.6, headV.y - 0.35, headV.z + f.z * 1.6 - _s.z * 2.6);
         } else {
           showTitle();
         }
@@ -558,30 +618,41 @@ export const match = {
       const sdt = dt * slow;
       pushCd = Math.max(0, pushCd - dt);
       const stam = 0.55 + 0.45 * player.stamina / 100;
-      let want = 0;
+      const bagMode = training && tTarget === 'bag';
+
+      // both fighters keep facing each other (or the bag)
+      const tgtX = bagMode ? bagG.position.x : foe.root.position.x, tgtZ = bagMode ? bagG.position.z : foe.root.position.z;
+      player.faceToward(tgtX, tgtZ, sdt);
+      if (!bagMode) foe.faceToward(player.root.position.x, player.root.position.z, sdt);
+
       if (fighting && !player.down) {
         const sl = player.punch || player.stagger > 0.15 ? 0.5 : 1;
-        want = (controls.dir === 'forward' ? 1 : controls.dir === 'back' ? -1 : 0) * 2.2 * (0.8 + player.stats.speed / 250) * sl * stam;
-        // LEAN BACK = Ali pull-back, ROLL = Dempsey roll. While either is held, UP / DOWN on the pad weave the body side to side.
         const mode = controls.lean === 1 ? 'back' : controls.lean === -1 ? 'roll' : null;
+        // The left thumb walks you anywhere: toward / away from the opponent and circling around him.
+        // Holding LEAN BACK or ROLL turns UP / DOWN into a side-to-side weave instead.
+        const sp = (0.8 + player.stats.speed / 250) * sl * stam;
+        const fsp = controls.mv.x * 2.2 * sp, ssp = mode ? 0 : -controls.mv.y * 1.9 * sp;
+        const f = player.fwd;
+        player.want.set(f.x * fsp + f.z * ssp, 0, f.z * fsp - f.x * ssp);
         player.dodge = mode;
         if (mode) {
           player.leanT = controls.dir === 'up' ? 1 : controls.dir === 'down' ? -1 : 0;
           player.crouchT = mode === 'roll' ? 0.45 + 0.4 * (1 - Math.min(1, Math.abs(player.lean))) : 0.1;
         } else {
           player.leanT = 0;
-          player.crouchT = controls.dir === 'down' ? 1 : 0;
+          player.crouchT = 0;
         }
         player.blocking = controls.block && !player.punch;
       } else if (!player.down) {
+        player.want.set(0, 0, 0);
         player.crouchT = 0; player.leanT = 0; player.blocking = false; player.dodge = null;
       }
       const botOn = !training || (tActive && tTarget === 'dummy');
-      if (fighting && botOn) bot.update(dt, tryPunch);
-      else { bot.vx = 0; if (training) { foe.blocking = false; foe.dodge = null; foe.leanT = 0; foe.crouchT = 0; } }
-
-      player.desiredV = want;
-      foe.desiredV = bot.vx;
+      if (fighting && botOn) { bot.update(dt, tryPunch); foe.want.set(bot.want.x, 0, bot.want.z); }
+      else {
+        foe.want.set(0, 0, 0);
+        if (training) { foe.blocking = false; foe.dodge = null; foe.leanT = 0; foe.crouchT = 0; }
+      }
 
       if (state === 'react' && reactInfo) {
         reactInfo.t += dt;
@@ -596,9 +667,9 @@ export const match = {
         di.time += dt;
         if (di.f === foe) di.bar += di.rate * dt / di.N * (0.7 + Math.random() * 0.6);
         di.bar = Math.max(0, di.bar - 0.05 * di.d * dt);
-        const away = Math.abs(di.att.root.position.x - di.f.root.position.x);
-        di.att.desiredV = away < 2.4 ? -di.att.dir * 1.6 : 0;
-        di.f.desiredV = 0;
+        const away = planar(di.att, di.f);
+        if (away < 2.4) di.att.want.copy(di.att.fwd).multiplyScalar(-1.6); else di.att.want.set(0, 0, 0);
+        di.f.want.set(0, 0, 0);
         $('wkBar').style.width = (di.bar * 100) + '%';
         $('wkN').textContent = Math.max(0, Math.ceil(di.T - di.time));
         if (di.bar >= 1) wakeSuccess();
@@ -620,17 +691,18 @@ export const match = {
       player.trackGloves(sdt);
       foe.trackGloves(sdt);
 
-      if (training && tTarget === 'bag') {
+      if (bagMode) {
         bag.t += sdt;
-        const L = 1.9, A = 0.9, om = 0.9;
-        const pa = tActive ? -A * om * om * Math.sin(om * bag.t) : 0;
-        bag.w += (-(9.8 / L) * Math.sin(bag.th) - 1.3 * bag.w - (pa / L) * Math.cos(bag.th)) * sdt;
+        bagU.set(bagG.position.x - player.root.position.x, 0, bagG.position.z - player.root.position.z);
+        if (bagU.lengthSq() < 1e-4) bagU.set(1, 0, 0);
+        bagU.normalize();
+        bag.w += (-(9.8 / 1.9) * Math.sin(bag.th) - 1.3 * bag.w) * sdt;
         bag.th += bag.w * sdt;
-        bagG.position.x = 1.0 + (tActive ? A * Math.sin(om * bag.t) : 0);
-        bagG.rotation.z = bag.th;
+        bagG.position.z = tActive ? 0.9 * Math.sin(0.9 * bag.t) : 0;
+        bagG.rotation.set(0, Math.atan2(-bagU.z, bagU.x), bag.th);
       }
 
-      const target = training && tTarget === 'bag' ? bagDef : foe;
+      const target = bagMode ? bagDef : foe;
       [[player, target], [foe, player]].forEach(([att, def]) => {
         if (att === foe && (target === bagDef || (training && !tActive))) return;
         if (state === 'fight' && att.punch) {
@@ -695,8 +767,9 @@ export const match = {
       if (state === 'cutB' && cutd) {
         // Close-up on the impact point, drifting around it so the jiggle reads
         cutd.def.pointWorld(cutd.focus, headV);
-        const a = cutd.att.dir, th = 0.3 + cutd.b * 0.25;
-        camTarget.set(headV.x - a * Math.sin(th) * 1.2, headV.y + 0.04, Math.cos(th) * 1.35);
+        const f = cutd.att.fwd, th = 0.3 + cutd.b * 0.25;
+        side(f, _s);
+        camTarget.set(headV.x - f.x * Math.sin(th) * 1.2 + _s.x * Math.cos(th) * 1.35, headV.y + 0.04, headV.z - f.z * Math.sin(th) * 1.2 + _s.z * Math.cos(th) * 1.35);
         cam.position.lerp(camTarget, 1 - Math.exp(-6 * dt));
         look.lerp(headV, 1 - Math.exp(-8 * dt));
         cam.fov = mix(cam.fov, 24, 0.05);
@@ -707,25 +780,32 @@ export const match = {
         const prog = clamp(koReal / 3, 0, 1);
         koLoser.pointWorld('head', headV);
         koLoser.pointWorld('chest', pelV);
-        const a = koWinner.dir, th = 0.15 + prog * 0.85, dist = mix(3.4, 2.0, smooth(prog));
-        camTarget.set(pelV.x - a * Math.sin(th) * dist, 1.0 + 0.5 * (1 - prog), Math.cos(th) * dist);
+        const f = koWinner.fwd, th = 0.15 + prog * 0.85, dist = mix(3.4, 2.0, smooth(prog));
+        side(f, _s);
+        camTarget.set(pelV.x - f.x * Math.sin(th) * dist + _s.x * Math.cos(th) * dist, 1.0 + 0.5 * (1 - prog), pelV.z - f.z * Math.sin(th) * dist + _s.z * Math.cos(th) * dist);
         cam.position.lerp(camTarget, 1 - Math.exp(-4 * dt));
         look.lerp(_v.set(pelV.x, mix(pelV.y, headV.y, 0.5), pelV.z), 1 - Math.exp(-6 * dt));
         cam.fov = mix(baseFov, 30, smooth(prog));
         cam.updateProjectionMatrix();
         cam.lookAt(look);
       } else {
-        // Third person: behind and slightly right of your fighter, looking past him at the opponent
+        // Third person, behind your fighter and slightly to his right, looking past him at the opponent.
+        // Drag to orbit; it drifts back behind you after a moment.
+        camIdle += dt;
+        if (camIdle > 2.5) { const k = Math.exp(-dt * 0.9); camYawO *= k; camPitchO *= k; }
         const px = player.root.position.x, pz = player.root.position.z;
-        const tx = training && tTarget === 'bag' ? bagG.position.x : foe.root.position.x;
-        camTarget.set(Math.max(px - 2.6, -5.2), 1.9, pz + 0.65);
+        _to.set(tgtX - px, 0, tgtZ - pz);
+        if (_to.lengthSq() < 1e-4) _to.copy(player.fwd);
+        _to.normalize();
+        _off.set(-_to.x * 2.7 - _to.z * 0.65, 0, -_to.z * 2.7 + _to.x * 0.65).applyAxisAngle(UPV, camYawO);
+        camTarget.set(clamp(px + _off.x, -5.3, 5.3), 1.9 + camPitchO * 2.5, clamp(pz + _off.z, -5.3, 5.3));
         cam.position.lerp(camTarget, 1 - Math.exp(-6 * dt));
         if (shake > 0) {
           cam.position.x += (Math.random() - 0.5) * shake * 0.1;
           cam.position.y += (Math.random() - 0.5) * shake * 0.1;
           shake = Math.max(0, shake - dt * 4);
         }
-        look.lerp(_v.set(px + (tx - px) * 0.7, 1.35, pz * 0.5), 1 - Math.exp(-7 * dt));
+        look.lerp(_v.set(px + (tgtX - px) * 0.7, 1.35 - camPitchO * 0.4, pz + (tgtZ - pz) * 0.7), 1 - Math.exp(-7 * dt));
         fovKick *= Math.exp(-8 * dt);
         cam.fov = baseFov - fovKick;
         cam.updateProjectionMatrix();
